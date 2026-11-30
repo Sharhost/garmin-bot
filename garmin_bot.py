@@ -4,7 +4,6 @@ import json
 import time
 import uuid
 import glob
-import html
 import threading
 import tempfile
 from datetime import datetime
@@ -17,7 +16,7 @@ from flask import Flask
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-# ===================== НАСТРОЙКИ (из переменных окружения) =====================
+# ===================== НАСТРОЙКИ =====================
 GARMIN_EMAIL = os.getenv("GARMIN_EMAIL", "")
 GARMIN_PASSWORD = os.getenv("GARMIN_PASSWORD", "")
 GIGACHAT_AUTH_KEY = os.getenv("GIGACHAT_AUTH_KEY", "")
@@ -33,8 +32,20 @@ PORT = int(os.getenv("PORT", "10000"))
 WATER_HOURS = [9, 12, 15, 18, 21]
 GARMIN_HOURS = [8, 11, 14, 17, 20]
 MORNING_HOUR = 7
+EVENING_HOUR, EVENING_MIN = 20, 30
 BASE_WATER = 2000
 ADJUST_COOLDOWN_H = 20
+MIN_RUN_MIN = 40
+MIN_LONG_MIN = 60
+DAY_NAMES = ["ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ", "ВС"]
+DAY_FULL = {"ПН": "понедельник", "ВТ": "вторник", "СР": "среда", "ЧТ": "четверг",
+            "ПТ": "пятница", "СБ": "суббота", "ВС": "воскресенье"}
+RUN_TYPES = ["Бег легко", "Длительный", "Темповый", "Интервалы"]
+TYPE_EMOJI = {"Отдых": "🛌", "Бег легко": "🟢", "Длительный": "🏃", "Темповый": "🟠",
+              "Интервалы": "🔴", "Силовая": "💪", "Кардио": "🚴"}
+STRENGTH_DEFAULT = ("Присед 3×10, выпады 3×10 на ногу, ягодичный мост 3×12, "
+                    "тяга резинки 3×12, планка 3×40 сек. Отдых между подходами 60-90 сек.")
+CARDIO_DEFAULT = "Велотренажёр или эллипс, ровно, можешь спокойно говорить."
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 LOCAL_STATE = os.path.join(BASE_DIR, "state.json")
@@ -43,25 +54,13 @@ GIST_URL = "https://api.github.com/gists/" + GIST_ID
 LOCK = threading.Lock()
 
 DEFAULT_STATE = {
-    "processed": [],
-    "runs": [],
-    "rhr_hist": [],
+    "processed": [], "runs": [], "rhr_hist": [],
     "water": {"date": "", "amount": 0, "target": BASE_WATER},
-    "profile": {"goal": ""},
-    "plan_month": {},
-    "plan_week": {},
-    "plan_backup": {},
-    "recovery": {},
-    "vars": {},
-    "water_sent": [],
-    "garmin_done": [],
-    "morning_done": [],
-    "plan_done": [],
-    "tg_offset": 0,
-    "garmin_tokens": {},
-    "last_adjust": "",
-    "last_check": "",
-    "last_error": "",
+    "profile": {"goal": "", "easy_pace": 0, "hr_max": 0, "hr_rest": 0, "level": "начинающий"},
+    "plan_month": {}, "plan_week": {}, "plan_backup": {}, "recovery": {}, "vars": {},
+    "water_sent": [], "garmin_done": [], "morning_done": [], "plan_done": [], "eve_done": [],
+    "tg_offset": 0, "garmin_tokens": {},
+    "last_adjust": "", "last_check": "", "last_error": "",
 }
 STATE = {}
 
@@ -91,6 +90,18 @@ def mmss(seconds):
     return str(s // 60) + ":" + str(s % 60).zfill(2)
 
 
+def pace_to_sec(s):
+    m = re.search(r"(\d{1,2})[:.](\d{2})", str(s))
+    if m:
+        return int(m.group(1)) * 60 + int(m.group(2))
+    return None
+
+
+def sec_to_pace(x):
+    x = int(round(x))
+    return str(x // 60) + ":" + str(x % 60).zfill(2)
+
+
 # ===================== ХРАНИЛИЩЕ =====================
 def use_gist():
     return bool(GIST_ID and GITHUB_TOKEN)
@@ -118,6 +129,9 @@ def load_state():
     base = json.loads(json.dumps(DEFAULT_STATE))
     if isinstance(data, dict):
         base.update(data)
+    prof = json.loads(json.dumps(DEFAULT_STATE["profile"]))
+    prof.update(base.get("profile") or {})
+    base["profile"] = prof
     STATE = base
     print("Хранилище:", "GitHub Gist" if use_gist() else "локальный файл")
 
@@ -164,8 +178,7 @@ def send_telegram(text, chat_id=None, reply_markup=None, mono=False):
         payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
         if reply_markup:
             payload["reply_markup"] = reply_markup
-        res = tg_api("sendMessage", payload)
-        if res.get("ok"):
+        if tg_api("sendMessage", payload).get("ok"):
             return
     parts = [text[i:i + 3500] for i in range(0, len(text), 3500)] or ["(пусто)"]
     for i, part in enumerate(parts):
@@ -179,6 +192,33 @@ def edit_telegram(chat_id, message_id, text):
     tg_api("editMessageText", {"chat_id": chat_id, "message_id": message_id, "text": str(text)[:3500]})
 
 
+MENU = [
+    ("start", "Запуск и список команд"),
+    ("help", "Все команды"),
+    ("week", "План на неделю подробно"),
+    ("month", "План на месяц подробно"),
+    ("view_plan", "Выбрать план: неделя или месяц"),
+    ("tomorrow", "Что завтра по плану"),
+    ("newweek", "Пересобрать неделю"),
+    ("newmonth", "Пересобрать месяц"),
+    ("undo_plan", "Вернуть прежний план"),
+    ("water", "Вода сегодня"),
+    ("set_goal", "Задать цель"),
+    ("my_goal", "Моя цель"),
+    ("set_pace", "Лёгкий темп, например 6:30"),
+    ("set_hr", "Максимальный пульс, например 190"),
+    ("set_level", "Уровень: начинающий, средний, продвинутый"),
+    ("health", "Сон, HRV, пульс покоя"),
+    ("feel", "Самочувствие: болезнь, травма"),
+    ("check", "Проверить Garmin сейчас"),
+    ("status", "Диагностика бота"),
+]
+
+
+def set_menu():
+    tg_api("setMyCommands", {"commands": [{"command": c, "description": d} for c, d in MENU]})
+
+
 # ===================== GIGACHAT =====================
 _giga = {"token": None, "exp": 0}
 
@@ -187,6 +227,9 @@ SYSTEM = ("Ты опытный беговой тренер и спортивны
           "Каждый раздел начинай с эмодзи и заголовка ЗАГЛАВНЫМИ. Пункты начинай с символа •. "
           "Пиши коротко и по делу, живым языком, обращайся на 'ты'. "
           "Используй ТОЛЬКО переданные цифры, ничего не выдумывай и не пересчитывай.")
+
+JSON_SYSTEM = ("Ты опытный беговой тренер. Отвечай ТОЛЬКО валидным JSON без пояснений, "
+               "без markdown и без обратных кавычек. Все строки на русском языке.")
 
 
 def get_gigachat_token():
@@ -220,7 +263,7 @@ def ask_gigachat(prompt, system=SYSTEM):
                           json={"model": GIGACHAT_MODEL,
                                 "messages": [{"role": "system", "content": system},
                                              {"role": "user", "content": prompt}],
-                                "temperature": 0.6},
+                                "temperature": 0.5},
                           timeout=180, verify=False)
         r.raise_for_status()
         return r.json()["choices"][0]["message"]["content"]
@@ -234,117 +277,88 @@ def clean_text(t):
     return t.strip()
 
 
-# ===================== ТАБЛИЦЫ И ПЛАНЫ =====================
-def fit(s, w):
-    s = str(s).replace("\n", " ").replace("|", "/").strip()
-    return s[:w].ljust(w)
-
-
-def make_table(headers, rows, widths):
-    out = [" ".join(fit(h, w) for h, w in zip(headers, widths))]
-    out.append("-" * (sum(widths) + len(widths) - 1))
-    for r in rows:
-        cells = list(r) + [""] * (len(widths) - len(r))
-        out.append(" ".join(fit(c, w) for c, w in zip(cells, widths)))
-    return "\n".join(x.rstrip() for x in out)
-
-
-def parse_plan(raw):
-    focus, note, rows, keys = "", "", [], []
-    for line in str(raw).splitlines():
-        line = line.strip().replace("**", "")
-        if not line:
+def extract_json(text):
+    s = str(text).strip()
+    s = re.sub(r"^```[a-zA-Z]*", "", s).strip()
+    s = s.replace("```", "").strip()
+    a, b = s.find("{"), s.rfind("}")
+    if a == -1 or b == -1:
+        return None
+    s = s[a:b + 1]
+    for candidate in (s, re.sub(r",\s*([}\]])", r"\1", s)):
+        try:
+            return json.loads(candidate)
+        except Exception:
             continue
-        low = line.lower()
-        if low.startswith("фокус"):
-            focus = line.split(":", 1)[-1].strip()
-        elif low.startswith("заметка"):
-            note = line.split(":", 1)[-1].strip()
-        elif low.startswith("ключевая"):
-            keys.append(line.split(":", 1)[-1].strip())
-        elif "|" in line:
-            cells = [c.strip() for c in line.split("|")]
-            if len(cells) >= 3 and not low.startswith("день") and not low.startswith("нед"):
-                rows.append(cells[:4])
-    return {"focus": focus, "note": note, "rows": rows, "keys": keys, "raw": clean_text(raw)}
+    return None
 
 
-def render_week(plan, title=None):
-    if not plan:
-        return "📅 План на неделю ещё не готов. Напиши /newweek"
-    if not plan.get("rows"):
-        return plan.get("raw") or "📅 План пуст. Напиши /newweek"
-    head = title or ("📅 НЕДЕЛЯ " + str(plan.get("week", "")))
-    txt = head + "\n"
-    if plan.get("focus"):
-        txt += "🎯 Фокус: " + plan["focus"] + "\n"
-    table = make_table(["ДНЬ", "ТИП", "ОБЪЁМ", "ЗОНА"], plan["rows"], [3, 12, 8, 6])
-    txt += "\n<pre>" + html.escape(table) + "</pre>\n"
-    if plan.get("note"):
-        txt += "\n💡 " + plan["note"]
-    return txt
+# ===================== ТЕМПЫ И ПУЛЬС =====================
+def get_baselines():
+    prof = STATE.get("profile") or {}
+    runs = STATE.get("runs") or []
+    paces = sorted([r["pace_sec"] for r in runs if r.get("pace_sec")])
+    easy = prof.get("easy_pace") or 0
+    if not easy and paces:
+        easy = paces[min(len(paces) - 1, int(len(paces) * 0.6))] + 15
+    hr_max = prof.get("hr_max") or 0
+    if not hr_max:
+        mx = [r.get("hrmax") for r in runs
+              if isinstance(r.get("hrmax"), (int, float)) and r.get("hrmax") > 120]
+        if mx:
+            hr_max = int(max(mx))
+    hr_rest = prof.get("hr_rest") or 0
+    if not hr_rest:
+        hr_rest = (STATE.get("recovery") or {}).get("rhr") or 0
+    if not hr_rest:
+        hist = STATE.get("rhr_hist") or []
+        if hist:
+            hr_rest = int(hist[-1].get("v") or 0)
+    return {"easy": int(easy) if easy else 0,
+            "hr_max": int(hr_max) if hr_max else 0,
+            "hr_rest": int(hr_rest) if hr_rest else 0}
 
 
-def render_month(plan):
-    if not plan:
-        return "📆 План на месяц ещё не готов. Напиши /newplan"
-    if not plan.get("rows"):
-        return plan.get("raw") or "📆 План пуст. Напиши /newplan"
-    txt = "📆 МЕСЯЦ " + str(plan.get("month", "")) + "\n"
-    if plan.get("focus"):
-        txt += "🎯 Цель месяца: " + plan["focus"] + "\n"
-    table = make_table(["НЕД", "ФОКУС", "БЕГ", "СИЛ/К"], plan["rows"], [3, 12, 7, 7])
-    txt += "\n<pre>" + html.escape(table) + "</pre>\n"
-    if plan.get("keys"):
-        txt += "\n🔑 Ключевые тренировки:\n"
-        for k in plan["keys"][:6]:
-            txt += "• " + k + "\n"
-    if plan.get("note"):
-        txt += "\n💡 " + plan["note"]
-    return txt
+def pace_ranges(easy):
+    if not easy:
+        return {}
+    return {
+        "Бег легко": (easy, easy + 30),
+        "Длительный": (easy + 10, easy + 45),
+        "Темповый": (max(180, easy - 45), max(200, easy - 25)),
+        "Интервалы": (max(170, easy - 75), max(190, easy - 45)),
+    }
 
 
-WEEK_PROMPT = """Составь план тренировок на неделю {week}.
-Цель спортсмена: {goal}
-Фокус месяца: {mfocus}
-Последние тренировки: {recent}
-Восстановление сейчас: {rec}
-Причина корректировки: {reason}
+def hr_ranges(hr_max, hr_rest):
+    if not hr_max:
+        return {}
+    if hr_rest and hr_max > hr_rest:
+        def k(f):
+            return int(round((hr_rest + f * (hr_max - hr_rest)) / 5.0) * 5)
+        return {"Бег легко": (k(0.60), k(0.70)), "Длительный": (k(0.60), k(0.70)),
+                "Темповый": (k(0.80), k(0.88)), "Интервалы": (k(0.88), k(0.95))}
 
-Верни ответ СТРОГО в таком формате, без markdown и без лишних строк:
-ФОКУС: <одна строка до 60 символов>
-ПН | <тип до 12 символов> | <объём до 8 символов> | <зона до 6 символов>
-ВТ | <тип> | <объём> | <зона>
-СР | <тип> | <объём> | <зона>
-ЧТ | <тип> | <объём> | <зона>
-ПТ | <тип> | <объём> | <зона>
-СБ | <тип> | <объём> | <зона>
-ВС | <тип> | <объём> | <зона>
-ЗАМЕТКА: <одна строка до 90 символов>
+    def p(f):
+        return int(round(hr_max * f / 5.0) * 5)
+    return {"Бег легко": (p(0.65), p(0.75)), "Длительный": (p(0.65), p(0.75)),
+            "Темповый": (p(0.82), p(0.89)), "Интервалы": (p(0.90), p(0.95))}
 
-Типы короткие: Бег легко, Интервалы, Темповый, Длительный, Силовая, Кардио, Отдых.
-Вместо плавания используй кардио (велотренажёр, эллипс).
-Если есть болезнь или травма — убери интенсивность, оставь лёгкую активность или отдых."""
 
-MONTH_PROMPT = """Составь план тренировок на месяц {month}.
-Цель спортсмена: {goal}
-Последние тренировки: {recent}
-Восстановление: {rec}
-Причина корректировки: {reason}
-
-Верни ответ СТРОГО в таком формате, без markdown и без лишних строк:
-ФОКУС: <одна строка до 60 символов>
-1 | <фокус недели до 12 символов> | <бег км до 7 символов> | <сил/кардио до 7 символов>
-2 | <фокус> | <бег км> | <сил/кардио>
-3 | <фокус> | <бег км> | <сил/кардио>
-4 | <фокус> | <бег км> | <сил/кардио>
-КЛЮЧЕВАЯ 1: <строка до 70 символов>
-КЛЮЧЕВАЯ 2: <строка до 70 символов>
-КЛЮЧЕВАЯ 3: <строка до 70 символов>
-ЗАМЕТКА: <одна строка до 90 символов>
-
-Схема: 3 недели нагрузки + 1 разгрузочная. Плавание заменяй на кардио.
-В колонке СИЛ/К пиши например "2/1" (силовых/кардио)."""
+def baseline_text():
+    b = get_baselines()
+    pr, hr = pace_ranges(b["easy"]), hr_ranges(b["hr_max"], b["hr_rest"])
+    parts = []
+    if b["easy"]:
+        parts.append("лёгкий темп " + sec_to_pace(b["easy"]) + " /км")
+    for t in RUN_TYPES:
+        if t in pr:
+            parts.append(t + ": темп " + sec_to_pace(pr[t][0]) + "-" + sec_to_pace(pr[t][1]) + " /км")
+        if t in hr:
+            parts.append(t + ": пульс " + str(hr[t][0]) + "-" + str(hr[t][1]) + " уд/мин")
+    if b["hr_max"]:
+        parts.append("макс. пульс " + str(b["hr_max"]))
+    return "; ".join(parts) if parts else "нет данных, попроси задать /set_pace и /set_hr"
 
 
 def recent_summary():
@@ -353,8 +367,8 @@ def recent_summary():
         return "нет данных"
     out = []
     for r in runs[-5:]:
-        out.append(str(r.get("date")) + ": " + str(r.get("dist")) + " км, " +
-                   mmss((r.get("dur") or 0) * 60) + ", пульс " + str(r.get("hr")))
+        out.append(str(r.get("date")) + ": " + str(r.get("dist")) + " км за " +
+                   mmss((r.get("dur") or 0) * 60) + ", ср. пульс " + str(r.get("hr")))
     return "; ".join(out)
 
 
@@ -378,38 +392,344 @@ def recovery_text(rec=None):
     return ", ".join(parts) if parts else "нет данных"
 
 
+# ===================== ПРАВИЛА ТРЕНЕРА (проверяются кодом) =====================
+RULES = """Жёсткие правила, нарушать нельзя:
+1. Минимум одна силовая тренировка в неделю (45 мин, упражнения перечисли).
+2. Темповая и интервалы НЕ могут быть на одной неделе. Максимум одна качественная беговая работа в неделю.
+3. Длительная пробежка ТОЛЬКО в воскресенье.
+4. Любая пробежка минимум 40 минут, длительная минимум 60 минут.
+5. Для каждого бега укажи темп в мин/км и пульс в уд/мин из переданных диапазонов.
+6. Интервалы опиши полностью: разминка сколько минут, сколько повторов × сколько минут быстро, сколько минут отдых и чем (трусца/шаг), заминка сколько минут.
+7. Силовая и кардио всегда с длительностью в минутах.
+8. Рост недельного объёма не больше 10-15 процентов, каждая 4-я неделя разгрузочная.
+9. Для начинающего: 3 пробежки в неделю, одна силовая, одно кардио, остальное отдых. Интервалы не раньше второй половины месяца."""
+
+
+def norm_type(t):
+    t = str(t or "").lower()
+    if "интервал" in t:
+        return "Интервалы"
+    if "темп" in t:
+        return "Темповый"
+    if "длит" in t or "long" in t:
+        return "Длительный"
+    if "сил" in t or "strength" in t:
+        return "Силовая"
+    if "кардио" in t or "вел" in t or "эллипс" in t or "плав" in t or "cardio" in t:
+        return "Кардио"
+    if "отдых" in t or "rest" in t or t.strip() == "":
+        return "Отдых"
+    return "Бег легко"
+
+
+def volume_minutes(volume, easy):
+    v = str(volume or "")
+    nums = re.findall(r"\d+", v)
+    if not nums:
+        return 0
+    n = int(nums[0])
+    if "км" in v and easy:
+        return int(round(n * easy / 60.0))
+    return n
+
+
+def interval_details(minutes):
+    reps = max(4, min(8, (minutes - 25) // 5))
+    return ("Разминка 15 мин; " + str(reps) + "×3 мин быстро, отдых 2 мин лёгкой трусцой; "
+            "заминка 10 мин")
+
+
+def enforce_week(plan):
+    b = get_baselines()
+    pr, hr = pace_ranges(b["easy"]), hr_ranges(b["hr_max"], b["hr_rest"])
+    raw_days = plan.get("days") if isinstance(plan.get("days"), list) else []
+    days = []
+    for i in range(7):
+        d = raw_days[i] if i < len(raw_days) and isinstance(raw_days[i], dict) else {}
+        days.append({
+            "day": DAY_NAMES[i],
+            "type": norm_type(d.get("type")),
+            "volume": str(d.get("volume") or "").strip(),
+            "hr": str(d.get("hr") or "").strip(),
+            "pace": str(d.get("pace") or "").strip(),
+            "details": str(d.get("details") or "").strip(),
+        })
+
+    types = [d["type"] for d in days]
+    if "Силовая" not in types:
+        idx = None
+        for i, d in enumerate(days):
+            if d["type"] == "Кардио" and i != 6:
+                idx = i
+                break
+        if idx is None:
+            run_idx = [i for i, d in enumerate(days) if d["type"] == "Бег легко" and i != 6]
+            if len(run_idx) >= 2:
+                idx = run_idx[0]
+        if idx is None:
+            idx = 2
+        days[idx] = {"day": DAY_NAMES[idx], "type": "Силовая", "volume": "45 мин",
+                     "hr": "", "pace": "", "details": STRENGTH_DEFAULT}
+
+    if "Темповый" in types and "Интервалы" in types:
+        keep = "Интервалы" if "интервал" in str(plan.get("focus", "")).lower() else "Темповый"
+        for d in days:
+            if d["type"] in ("Темповый", "Интервалы") and d["type"] != keep:
+                d["type"] = "Бег легко"
+                d["volume"] = "45 мин"
+                d["details"] = "Ровно, разговорный темп, без ускорений."
+                d["hr"] = ""
+                d["pace"] = ""
+
+    long_idx = [i for i, d in enumerate(days) if d["type"] == "Длительный"]
+    if long_idx and long_idx[0] != 6:
+        i = long_idx[0]
+        days[i], days[6] = days[6], days[i]
+        days[i]["day"] = DAY_NAMES[i]
+        days[6]["day"] = DAY_NAMES[6]
+    if not long_idx:
+        days[6] = {"day": "ВС", "type": "Длительный", "volume": "70 мин", "hr": "", "pace": "",
+                   "details": "Ровно в лёгком темпе, последние 10 мин можно чуть быстрее."}
+
+    for d in days:
+        t = d["type"]
+        if t in RUN_TYPES:
+            mins = volume_minutes(d["volume"], b["easy"])
+            minimum = MIN_LONG_MIN if t == "Длительный" else MIN_RUN_MIN
+            if mins < minimum:
+                mins = minimum
+            d["volume"] = str(mins) + " мин"
+            if not d["pace"] and t in pr:
+                d["pace"] = sec_to_pace(pr[t][0]) + "-" + sec_to_pace(pr[t][1])
+            if not d["hr"] and t in hr:
+                d["hr"] = str(hr[t][0]) + "-" + str(hr[t][1])
+            if t == "Интервалы" and not re.search(r"\d+\s*[×xх]", d["details"]):
+                d["details"] = interval_details(mins)
+            if t == "Темповый" and not d["details"]:
+                d["details"] = "Разминка 15 мин, затем 20-25 мин в темповом темпе, заминка 10 мин."
+            if t in ("Бег легко", "Длительный") and not d["details"]:
+                d["details"] = "Ровно, разговорный темп, можешь говорить фразами."
+        elif t == "Силовая":
+            if not d["volume"]:
+                d["volume"] = "45 мин"
+            if not d["details"]:
+                d["details"] = STRENGTH_DEFAULT
+        elif t == "Кардио":
+            if not d["volume"]:
+                d["volume"] = "40 мин"
+            if not d["details"]:
+                d["details"] = CARDIO_DEFAULT
+        else:
+            d["volume"] = ""
+            d["hr"] = ""
+            d["pace"] = ""
+            if not d["details"]:
+                d["details"] = "Полный отдых или спокойная прогулка 30-40 мин."
+
+    plan["days"] = days
+    plan["focus"] = str(plan.get("focus") or "").strip()
+    note = str(plan.get("note") or "").strip()
+    if not b["easy"] or not b["hr_max"]:
+        note = (note + " Задай /set_pace (например 6:30) и /set_hr (например 190) — "
+                "появятся точные темпы и пульс.").strip()
+    plan["note"] = note
+    return plan
+
+
+def enforce_month(plan):
+    b = get_baselines()
+    pr = pace_ranges(b["easy"])
+    raw_weeks = plan.get("weeks") if isinstance(plan.get("weeks"), list) else []
+    weeks = []
+    for i in range(4):
+        w = raw_weeks[i] if i < len(raw_weeks) and isinstance(raw_weeks[i], dict) else {}
+        focus = str(w.get("focus") or "").strip()
+        runs = str(w.get("runs") or "").strip()
+        strength = str(w.get("strength") or "").strip()
+        cardio = str(w.get("cardio") or "").strip()
+        key = str(w.get("key") or "").strip()
+        if runs and "км" not in runs:
+            nums = re.findall(r"\d+", runs)
+            runs = (nums[0] + " км/нед") if nums else "3 пробежки, 20 км/нед"
+        if not runs:
+            runs = "3 пробежки, 20 км/нед"
+        if not re.search(r"[1-9]", strength):
+            strength = "1×45 мин"
+        if "мин" not in strength:
+            strength += " мин"
+        if not re.search(r"[1-9]", cardio):
+            cardio = "1×40 мин"
+        if "мин" not in cardio:
+            cardio += " мин"
+        if not key:
+            pace = ""
+            if "Длительный" in pr:
+                pace = " в " + sec_to_pace(pr["Длительный"][0]) + "-" + sec_to_pace(pr["Длительный"][1]) + " /км"
+            key = "Вс — длительный " + str(60 + 5 * i) + " мин" + pace
+        if i == 3 and "разгруз" not in focus.lower():
+            focus = "Разгрузка и восстановление"
+        if not focus:
+            focus = ["База", "Развитие", "Пик", "Разгрузка"][i]
+        weeks.append({"n": i + 1, "focus": focus, "runs": runs,
+                      "strength": strength, "cardio": cardio, "key": key})
+    plan["weeks"] = weeks
+    plan["focus"] = str(plan.get("focus") or "").strip()
+    plan["note"] = str(plan.get("note") or "").strip()
+    return plan
+
+
+# ===================== РЕНДЕР ПЛАНОВ =====================
+def day_card(d):
+    emoji = TYPE_EMOJI.get(d["type"], "🏃")
+    head = emoji + " " + d["day"] + " — " + d["type"]
+    if d.get("volume") and d["type"] != "Отдых":
+        head += " · " + d["volume"]
+    lines = [head]
+    meta = []
+    if d.get("hr"):
+        s = "❤️ " + d["hr"] + " уд/мин"
+        if d["type"] == "Интервалы":
+            s += " в быстрых отрезках"
+        meta.append(s)
+    if d.get("pace"):
+        meta.append("⚡ " + d["pace"] + " /км")
+    if meta:
+        lines.append("   " + " · ".join(meta))
+    if d.get("details"):
+        lines.append("   " + d["details"])
+    return "\n".join(lines)
+
+
+def render_week(plan, title=None):
+    if not plan:
+        return "📅 План на неделю ещё не готов. Напиши /newweek"
+    if not plan.get("days"):
+        return plan.get("raw") or "📅 План пуст. Напиши /newweek"
+    txt = (title or ("📅 НЕДЕЛЯ " + str(plan.get("week", "")))) + "\n"
+    if plan.get("focus"):
+        txt += "🎯 Фокус: " + plan["focus"] + "\n"
+    txt += "\n"
+    txt += "\n\n".join(day_card(d) for d in plan["days"])
+    if plan.get("note"):
+        txt += "\n\n💡 " + plan["note"]
+    return txt
+
+
+def render_month(plan):
+    if not plan:
+        return "📆 План на месяц ещё не готов. Напиши /newmonth"
+    if not plan.get("weeks"):
+        return plan.get("raw") or "📆 План пуст. Напиши /newmonth"
+    nums = ["1️⃣", "2️⃣", "3️⃣", "4️⃣"]
+    txt = "📆 МЕСЯЦ " + str(plan.get("month", "")) + "\n"
+    if plan.get("focus"):
+        txt += "🎯 Цель месяца: " + plan["focus"] + "\n"
+    for w in plan["weeks"]:
+        txt += "\n" + nums[w["n"] - 1] + " НЕДЕЛЯ " + str(w["n"]) + " — " + w["focus"] + "\n"
+        txt += "   🏃 Бег: " + w["runs"] + "\n"
+        txt += "   💪 Силовые: " + w["strength"] + "\n"
+        txt += "   🚴 Кардио: " + w["cardio"] + "\n"
+        txt += "   🔑 Ключевая: " + w["key"] + "\n"
+    if plan.get("note"):
+        txt += "\n💡 " + plan["note"]
+    return txt
+
+
+WEEK_PROMPT = """Составь план тренировок на неделю {week}.
+Уровень спортсмена: {level}. Цель: {goal}.
+Фокус месяца: {mfocus}.
+Последние тренировки: {recent}.
+Восстановление: {rec}.
+Рабочие темпы и пульс: {baselines}.
+Причина корректировки: {reason}.
+
+{rules}
+
+Верни ТОЛЬКО JSON такой структуры:
+{{"focus": "фокус недели одним предложением",
+ "days": [
+  {{"day": "ПН", "type": "Отдых", "volume": "", "hr": "", "pace": "", "details": "прогулка 30 мин"}},
+  {{"day": "ВТ", "type": "Бег легко", "volume": "50 мин", "hr": "128-142", "pace": "6:40-7:10", "details": "ровно, разговорный темп"}},
+  {{"day": "СР", "type": "Силовая", "volume": "45 мин", "hr": "", "pace": "", "details": "упражнения с подходами"}},
+  {{"day": "ЧТ", "type": "Бег легко", "volume": "45 мин", "hr": "128-142", "pace": "6:40-7:10", "details": "ровно"}},
+  {{"day": "ПТ", "type": "Отдых", "volume": "", "hr": "", "pace": "", "details": ""}},
+  {{"day": "СБ", "type": "Кардио", "volume": "40 мин", "hr": "", "pace": "", "details": "велотренажёр"}},
+  {{"day": "ВС", "type": "Длительный", "volume": "70 мин", "hr": "128-142", "pace": "6:50-7:25", "details": "ровно"}}
+ ],
+ "note": "заметка одним предложением"}}
+Ровно 7 дней в порядке ПН..ВС. Типы только: Отдых, Бег легко, Длительный, Темповый, Интервалы, Силовая, Кардио.
+Если ставишь Интервалы или Темповый — это единственная качественная работа недели,(details) с полной структурой."""
+
+MONTH_PROMPT = """Составь план тренировок на месяц {month}.
+Уровень спортсмена: {level}. Цель: {goal}.
+Последние тренировки: {recent}.
+Восстановление: {rec}.
+Рабочие темпы и пульс: {baselines}.
+Причина корректировки: {reason}.
+
+{rules}
+
+Верни ТОЛЬКО JSON такой структуры:
+{{"focus": "цель месяца одним предложением",
+ "weeks": [
+  {{"n": 1, "focus": "База и техника", "runs": "3 пробежки, 22 км (около 2 ч 40 мин)", "strength": "2×45 мин", "cardio": "1×40 мин", "key": "Вс — длительный 70 мин в 6:50-7:25 /км"}},
+  {{"n": 2, "focus": "Развитие аэробной базы", "runs": "3 пробежки, 25 км (около 3 ч)", "strength": "2×45 мин", "cardio": "1×40 мин", "key": "Вс — длительный 80 мин в 6:50-7:25 /км"}},
+  {{"n": 3, "focus": "Пиковая нагрузка", "runs": "3 пробежки, 28 км (около 3 ч 20 мин)", "strength": "2×45 мин", "cardio": "1×40 мин", "key": "ЧТ — темповый 50 мин: разминка 15 мин, 25 мин в 6:00-6:20 /км, заминка 10 мин"}},
+  {{"n": 4, "focus": "Разгрузка и восстановление", "runs": "3 пробежки, 16 км (около 2 ч)", "strength": "1×40 мин", "cardio": "1×30 мин", "key": "Вс — длительный 60 мин легко"}}
+ ],
+ "note": "заметка одним предложением"}}
+Ровно 4 недели. В runs всегда указывай и число пробежек, и километры за неделю, и примерное время.
+В strength и cardio всегда число тренировок × минуты. В key — день, тип, минуты и темп."""
+
+
 def generate_week(reason="плановая неделя", notify=True):
-    goal = (STATE.get("profile") or {}).get("goal") or "общая форма"
-    prompt = WEEK_PROMPT.format(week=week_key(), goal=goal,
+    prof = STATE.get("profile") or {}
+    prompt = WEEK_PROMPT.format(week=week_key(), level=prof.get("level") or "начинающий",
+                                goal=prof.get("goal") or "общая форма",
                                 mfocus=(STATE.get("plan_month") or {}).get("focus") or "не задан",
-                                recent=recent_summary(), rec=recovery_text(), reason=reason)
-    plan = parse_plan(ask_gigachat(prompt))
-    if not plan["rows"] and (STATE.get("plan_week") or {}).get("rows"):
-        send_telegram("⚠️ Не удалось пересобрать неделю, оставляю прежний план. Попробуй /newweek ещё раз.")
-        return STATE["plan_week"]
+                                recent=recent_summary(), rec=recovery_text(),
+                                baselines=baseline_text(), reason=reason, rules=RULES)
+    data = extract_json(ask_gigachat(prompt, system=JSON_SYSTEM))
+    if data is None:
+        data = extract_json(ask_gigachat(prompt + "\n\nВерни ТОЛЬКО JSON.", system=JSON_SYSTEM))
+    if data is None:
+        if (STATE.get("plan_week") or {}).get("days"):
+            send_telegram("⚠️ Не удалось пересобрать неделю, оставляю прежний план. Попробуй /newweek ещё раз.")
+            return STATE["plan_week"]
+        send_telegram("⚠️ GigaChat вернула план в свободной форме. Попробуй /newweek ещё раз.")
+        return {}
+    plan = enforce_week(data)
     plan["week"] = week_key()
     plan["reason"] = reason
     STATE["plan_week"] = plan
     save_state()
     if notify:
-        send_telegram(render_week(plan), mono=True)
+        send_telegram(render_week(plan))
     return plan
 
 
 def generate_month(reason="начало месяца", notify=True):
-    goal = (STATE.get("profile") or {}).get("goal") or "общая форма"
-    prompt = MONTH_PROMPT.format(month=now().strftime("%Y-%m"), goal=goal,
-                                 recent=recent_summary(), rec=recovery_text(), reason=reason)
-    plan = parse_plan(ask_gigachat(prompt))
-    if not plan["rows"] and (STATE.get("plan_month") or {}).get("rows"):
-        send_telegram("⚠️ Не удалось пересобрать месяц, оставляю прежний план. Попробуй /newplan ещё раз.")
-        return STATE["plan_month"]
+    prof = STATE.get("profile") or {}
+    prompt = MONTH_PROMPT.format(month=now().strftime("%Y-%m"), level=prof.get("level") or "начинающий",
+                                 goal=prof.get("goal") or "общая форма",
+                                 recent=recent_summary(), rec=recovery_text(),
+                                 baselines=baseline_text(), reason=reason, rules=RULES)
+    data = extract_json(ask_gigachat(prompt, system=JSON_SYSTEM))
+    if data is None:
+        data = extract_json(ask_gigachat(prompt + "\n\nВерни ТОЛЬКО JSON.", system=JSON_SYSTEM))
+    if data is None:
+        if (STATE.get("plan_month") or {}).get("weeks"):
+            send_telegram("⚠️ Не удалось пересобрать месяц, оставляю прежний план. Попробуй /newmonth ещё раз.")
+            return STATE["plan_month"]
+        send_telegram("⚠️ GigaChat вернула план в свободной форме. Попробуй /newmonth ещё раз.")
+        return {}
+    plan = enforce_month(data)
     plan["month"] = now().strftime("%Y-%m")
     plan["reason"] = reason
     STATE["plan_month"] = plan
     save_state()
     if notify:
-        send_telegram(render_month(plan), mono=True)
+        send_telegram(render_month(plan))
     return plan
 
 
@@ -742,8 +1062,12 @@ def process_activity(activity, client):
 
     if cat == "Бег" and isinstance(hr, (int, float)) and dur_min > 5:
         runs = STATE.get("runs") or []
-        runs.append({"date": date_str, "dist": dist_km, "dur": dur_min, "hr": hr,
-                     "eff": (dist_km * 1000.0 / dur_min) / hr})
+        entry = {"date": date_str, "dist": dist_km, "dur": dur_min, "hr": hr,
+                 "hrmax": hrmax if isinstance(hrmax, (int, float)) else 0,
+                 "eff": (dist_km * 1000.0 / dur_min) / hr}
+        if dist_km > 0.05:
+            entry["pace_sec"] = int(round(dur_min * 60 / dist_km))
+        runs.append(entry)
         STATE["runs"] = runs[-20:]
     STATE["last_analysis"] = {"date": date_str, "status": decision["status"], "reason": decision["reason"]}
     save_state()
@@ -810,7 +1134,7 @@ def water_markup():
          {"text": "🚰 Свой объём", "callback_data": "water_custom"}]]}
 
 
-# ===================== УТРЕННЯЯ ОЦЕНКА СОСТОЯНИЯ =====================
+# ===================== УТРО И ВЕЧЕР =====================
 def morning_check():
     try:
         client = garmin_login()
@@ -833,6 +1157,22 @@ def morning_check():
         maybe_adjust(decision, flags)
     except Exception as e:
         print("Утренняя проверка:", e)
+
+
+def tomorrow_text():
+    plan = STATE.get("plan_week") or {}
+    days = plan.get("days") or []
+    if len(days) < 7:
+        return "📅 Плана на неделю пока нет. Напиши /newweek — соберу."
+    idx = (now().weekday() + 1) % 7
+    d = days[idx]
+    txt = "🌙 ЗАВТРА ПО ПЛАНУ (" + DAY_FULL.get(d["day"], d["day"]) + ")\n\n"
+    txt += day_card(d)
+    if d["type"] != "Отдых":
+        txt += "\n\n😴 Собери форму с вечера, выпей воды и ляг до 23:00."
+    else:
+        txt += "\n\n😴 Отдых тоже часть плана — выспись."
+    return txt
 
 
 # ===================== ПЛАНИРОВЩИК =====================
@@ -866,6 +1206,10 @@ def scheduler():
                 if mark("morning_done", d):
                     morning_check()
 
+            if n.hour == EVENING_HOUR and EVENING_MIN <= n.minute < EVENING_MIN + 3:
+                if mark("eve_done", d):
+                    send_telegram(tomorrow_text())
+
             if n.hour in GARMIN_HOURS and n.minute < 2:
                 if mark("garmin_done", d + "-" + str(n.hour)):
                     check_garmin()
@@ -884,19 +1228,23 @@ def scheduler():
 
 # ===================== КОМАНДЫ =====================
 HELP = ("🤖 КОМАНДЫ\n\n"
-        "🎯 /set_goal <текст> — задать цель\n"
-        "🎯 /my_goal — показать цель\n\n"
-        "💧 /water — вода сейчас\n\n"
         "📅 /week — план на неделю\n"
-        "📆 /plan — план на месяц\n"
-        "🔄 /newweek — пересобрать неделю\n"
-        "🔄 /newplan — пересобрать месяц\n"
+        "📆 /month — план на месяц\n"
+        "🗂 /view_plan — выбрать план кнопками\n"
+        "🌙 /tomorrow — что завтра\n"
+        "🔄 /newweek /newmonth — пересобрать\n"
         "↩️ /undo_plan — вернуть прежний план\n\n"
-        "🩺 /health — сон, HRV, пульс покоя\n"
-        "✍️ /feel <текст> — самочувствие (болезнь, травма)\n"
-        "🔍 /check — проверить Garmin сейчас\n"
+        "💧 /water — вода сегодня\n\n"
+        "🎯 /set_goal <текст> — цель\n"
+        "🎯 /my_goal — моя цель\n"
+        "⚡ /set_pace 6:30 — лёгкий темп\n"
+        "❤️ /set_hr 190 — макс. пульс\n"
+        "📊 /set_level начинающий — уровень\n\n"
+        "🩺 /health — восстановление\n"
+        "✍️ /feel <текст> — самочувствие\n"
+        "🔍 /check — проверить Garmin\n"
         "⚙️ /status — диагностика\n\n"
-        "Можно писать и просто текстом — отвечу как тренер.")
+        "Можно писать просто текстом — отвечу как тренер.")
 
 
 def handle_feel(text):
@@ -952,6 +1300,10 @@ def handle_update(update):
             left = max(0, int(w["target"]) - int(w["amount"]))
             edit_telegram(msg["chat"]["id"], msg["message_id"],
                           "✅ Записано " + str(amount) + " мл\nОсталось: " + str(left) + " мл")
+        elif data == "plan_week":
+            send_telegram(render_week(STATE.get("plan_week")))
+        elif data == "plan_month":
+            send_telegram(render_month(STATE.get("plan_month")))
         return
 
     msg = update.get("message") or {}
@@ -975,26 +1327,66 @@ def handle_update(update):
     if text.startswith("/set_goal"):
         goal = text[len("/set_goal"):].strip()
         if goal:
-            STATE["profile"] = {"goal": goal}
+            STATE["profile"]["goal"] = goal
             save_state()
             send_telegram("✅ Цель сохранена: " + goal)
         else:
             send_telegram("Напиши так: /set_goal пробежать полумарафон за 2 часа")
     elif text == "/my_goal":
         send_telegram("🎯 Цель: " + ((STATE.get("profile") or {}).get("goal") or "не задана"))
+    elif text.startswith("/set_pace"):
+        sec = pace_to_sec(text[len("/set_pace"):])
+        if sec and 180 <= sec <= 900:
+            STATE["profile"]["easy_pace"] = sec
+            save_state()
+            pr = pace_ranges(sec)
+            lines = ["✅ Лёгкий темп сохранён: " + sec_to_pace(sec) + " /км", "", "Твои рабочие темпы:"]
+            for t in RUN_TYPES:
+                lines.append("• " + t + ": " + sec_to_pace(pr[t][0]) + "-" + sec_to_pace(pr[t][1]) + " /км")
+            send_telegram("\n".join(lines))
+        else:
+            send_telegram("Напиши так: /set_pace 6:30 (минуты:секунды на км)")
+    elif text.startswith("/set_hr"):
+        nums = re.findall(r"\d+", text[len("/set_hr"):])
+        if nums and 120 <= int(nums[0]) <= 230:
+            STATE["profile"]["hr_max"] = int(nums[0])
+            save_state()
+            hr = hr_ranges(int(nums[0]), get_baselines()["hr_rest"])
+            lines = ["✅ Максимальный пульс сохранён: " + nums[0], "", "Твои рабочие диапазоны:"]
+            for t in RUN_TYPES:
+                if t in hr:
+                    lines.append("• " + t + ": " + str(hr[t][0]) + "-" + str(hr[t][1]) + " уд/мин")
+            send_telegram("\n".join(lines))
+        else:
+            send_telegram("Напиши так: /set_hr 190 (число от 120 до 230)")
+    elif text.startswith("/set_level"):
+        lv = text[len("/set_level"):].strip().lower()
+        if lv in ("начинающий", "средний", "продвинутый"):
+            STATE["profile"]["level"] = lv
+            save_state()
+            send_telegram("✅ Уровень сохранён: " + lv)
+        else:
+            send_telegram("Напиши так: /set_level начинающий (или средний / продвинутый)")
     elif text == "/water":
         w = get_water()
         left = max(0, int(w["target"]) - int(w["amount"]))
         send_telegram("💧 ВОДА СЕГОДНЯ\n\nВыпито: " + str(w["amount"]) + " мл\nНорма: " +
                       str(w["target"]) + " мл\nОсталось: " + str(left) + " мл", reply_markup=water_markup())
     elif text == "/week":
-        send_telegram(render_week(STATE.get("plan_week")), mono=True)
-    elif text == "/plan":
-        send_telegram(render_month(STATE.get("plan_month")), mono=True)
+        send_telegram(render_week(STATE.get("plan_week")))
+    elif text in ("/month", "/plan"):
+        send_telegram(render_month(STATE.get("plan_month")))
+    elif text == "/view_plan":
+        markup = {"inline_keyboard": [[
+            {"text": "📅 На неделю", "callback_data": "plan_week"},
+            {"text": "📆 На месяц", "callback_data": "plan_month"}]]}
+        send_telegram("Какой план показать?", reply_markup=markup)
+    elif text == "/tomorrow":
+        send_telegram(tomorrow_text())
     elif text == "/newweek":
         send_telegram("⏳ Пересобираю неделю...")
         generate_week(reason="запрос пользователя")
-    elif text in ("/newplan", "/recreate_plan") or text.startswith("/recreate_plan "):
+    elif text in ("/newmonth", "/newplan", "/recreate_plan") or text.startswith("/recreate_plan "):
         reason = text[len("/recreate_plan"):].strip() or "запрос пользователя"
         send_telegram("⏳ Пересобираю месяц...")
         generate_month(reason=reason)
@@ -1008,7 +1400,7 @@ def handle_update(update):
             STATE["last_adjust"] = ""
             save_state()
             send_telegram("↩️ Вернул прежний план.")
-            send_telegram(render_week(STATE.get("plan_week")), mono=True)
+            send_telegram(render_week(STATE.get("plan_week")))
         else:
             send_telegram("Резервной копии плана нет.")
     elif text == "/health":
@@ -1024,13 +1416,18 @@ def handle_update(update):
         threading.Thread(target=check_garmin, kwargs={"manual": True}, daemon=True).start()
     elif text == "/status":
         w = get_water()
+        b = get_baselines()
+        prof = STATE.get("profile") or {}
         send_telegram("⚙️ ДИАГНОСТИКА\n\n" +
                       "🕒 Время бота: " + now().strftime("%Y-%m-%d %H:%M") + " (" + TZ_NAME + ")\n" +
                       "💧 Вода: " + str(w["amount"]) + "/" + str(w["target"]) + " мл\n" +
                       "⏰ Вода: " + ", ".join(str(h) + ":00" for h in WATER_HOURS) + "\n" +
+                      "🌙 Завтрашний план: " + str(EVENING_HOUR) + ":" + str(EVENING_MIN).zfill(2) + "\n" +
                       "🔍 Garmin: " + ", ".join(str(h) + ":00" for h in GARMIN_HOURS) + "\n" +
+                      "⚡ Лёгкий темп: " + (sec_to_pace(b["easy"]) if b["easy"] else "не задан") + "\n" +
+                      "❤️ Макс. пульс: " + (str(b["hr_max"]) if b["hr_max"] else "не задан") + "\n" +
+                      "📊 Уровень: " + str(prof.get("level") or "начинающий") + "\n" +
                       "💾 Хранилище: " + ("GitHub Gist" if use_gist() else "локальный файл") + "\n" +
-                      "🔑 Токены Garmin: " + ("есть" if STATE.get("garmin_tokens") else "нет") + "\n" +
                       "🔍 Последняя проверка: " + (STATE.get("last_check") or "не было") + "\n" +
                       "⚠️ Ошибка Garmin: " + (STATE.get("last_error") or "нет") + "\n" +
                       "📅 Неделя: " + str((STATE.get("plan_week") or {}).get("week") or "нет") + "\n" +
@@ -1089,6 +1486,7 @@ def health():
 
 if __name__ == "__main__":
     load_state()
+    set_menu()
     threading.Thread(target=scheduler, daemon=True).start()
     threading.Thread(target=telegram_listener, daemon=True).start()
     print("Веб-сервер на порту", PORT)
