@@ -2250,10 +2250,13 @@ if __name__ == "__main__":
         print("Меню настроено")
     except Exception as e:
         print("Ошибка настройки меню:", e)
+        import traceback
+        traceback.print_exc()
     
     print("Запускаю планировщик...")
     def safe_scheduler():
         try:
+            print("Планировщик: вхожу в функцию")
             scheduler()
         except Exception as e:
             print("Планировщик упал:", e)
@@ -2262,17 +2265,24 @@ if __name__ == "__main__":
     
     def safe_listener():
         try:
+            print("Слушатель: вхожу в функцию")
             telegram_listener()
         except Exception as e:
             print("Слушатель упал:", e)
             import traceback
             traceback.print_exc()
     
-    threading.Thread(target=safe_scheduler, daemon=True).start()
-    print("Планировщик запущен (поток)")
+    scheduler_thread = threading.Thread(target=safe_scheduler, daemon=True)
+    scheduler_thread.start()
+    print("Поток планировщика создан:", scheduler_thread.is_alive())
     
-    threading.Thread(target=safe_listener, daemon=True).start()
-    print("Слушатель запущен (поток)")
+    listener_thread = threading.Thread(target=safe_listener, daemon=True)
+    listener_thread.start()
+    print("Поток слушателя создан:", listener_thread.is_alive())
+    
+    time.sleep(2)
+    print("Через 2 секунды — планировщик жив:", scheduler_thread.is_alive())
+    print("Через 2 секунды — слушатель жив:", listener_thread.is_alive())
     
     print("Веб-сервер на порту", PORT)
     app.run(host="0.0.0.0", port=PORT)
