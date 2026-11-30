@@ -1,16 +1,9 @@
-import matplotlib
-matplotlib.use('Agg')  # Без GUI
-import matplotlib.pyplot as plt
-from matplotlib.font_manager import FontProperties
-from PIL import Image, ImageDraw, ImageFont
-
 import os
 import re
 import json
 import time
 import uuid
 import glob
-import math
 import random
 import threading
 import tempfile
@@ -39,25 +32,23 @@ PORT = int(os.getenv("PORT", "10000"))
 
 WATER_HOURS = [9, 12, 15, 18, 21]
 GARMIN_CHECK_HOURS = [8, 11, 14, 18, 22]
-MORNING_HOUR = 7
 EVENING_HOUR, EVENING_MIN = 20, 30
 BASE_WATER = 2000
-ADJUST_COOLDOWN_H = 20
 
 DAY_NAMES = ["ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ", "ВС"]
 DAY_FULL = {"ПН": "понедельник", "ВТ": "вторник", "СР": "среда", "ЧТ": "четверг",
             "ПТ": "пятница", "СБ": "суббота", "ВС": "воскресенье"}
 
 WORKOUT_TYPES = {
-    "Отдых": {"emoji": "🛌", "hr_pct": None, "pace_key": None},
-    "Восстановительный": {"emoji": "🟦", "hr_pct": (0.55, 0.65), "pace_key": "recovery"},
-    "Бег легко": {"emoji": "🟢", "hr_pct": (0.65, 0.75), "pace_key": "easy"},
-    "Длительный": {"emoji": "🏃", "hr_pct": (0.65, 0.72), "pace_key": "long"},
-    "Темповый": {"emoji": "🟠", "hr_pct": (0.85, 0.90), "pace_key": "tempo"},
-    "Интервалы": {"emoji": "🔴", "hr_pct": (0.92, 0.95), "pace_key": "interval"},
-    "Горки": {"emoji": "🏔", "hr_pct": (0.90, 0.95), "pace_key": "hill"},
-    "Силовая": {"emoji": "💪", "hr_pct": None, "pace_key": None},
-    "Кардио": {"emoji": "🚴", "hr_pct": (0.60, 0.70), "pace_key": None},
+    "Отдых": {"emoji": "🛌", "pace_key": None},
+    "Восстановительный": {"emoji": "🟦", "pace_key": "recovery"},
+    "Бег легко": {"emoji": "🟢", "pace_key": "easy"},
+    "Длительный": {"emoji": "🏃", "pace_key": "long"},
+    "Темповый": {"emoji": "🟠", "pace_key": "tempo"},
+    "Интервалы": {"emoji": "🔴", "pace_key": "interval"},
+    "Горки": {"emoji": "🏔", "pace_key": "hill"},
+    "Силовая": {"emoji": "💪", "pace_key": None},
+    "Кардио": {"emoji": "🚴", "pace_key": None},
 }
 
 QUALITY_TYPES = ["Интервалы", "Темповый", "Горки"]
@@ -69,17 +60,17 @@ SBU_EXERCISES = [
 
 SYNONYMS = {
     "Отдых": ["отдых", "выходной", "не бегаю", "пропуск", "ничего", "отдыхаю", "пропускаю"],
-    "Восстановительный": ["восстановительный", "восстанов", "легкий бег", "лёгкий бег", "спокойный"],
-    "Бег легко": ["легкий бег", "лёгкий", "easy", "спокойный бег"],
+    "Восстановительный": ["восстановительный", "восстанов", "спокойный"],
+    "Бег легко": ["легкий бег", "лёгкий бег", "лёгкий", "easy", "спокойный бег"],
     "Длительный": ["длительная", "длительный", "лонг", "long"],
     "Темповый": ["темповая", "темп", "порог", "threshold", "темповый"],
     "Интервалы": ["интервалы", "повторки", "intervals", "интервальная"],
     "Горки": ["горки", "в гору", "hill", "горная"],
-    "Силовая": ["силовая", "качалка", "ОФП", "strength", "силовая тренировка"],
+    "Силовая": ["силовая", "качалка", "офп", "strength"],
     "Кардио": ["кардио", "bodyweight", "аэробная"],
 }
 
-# База сравнений калорий (16 позиций)
+# База сравнений калорий: (название, ккал за единицу, эмодзи)
 CALORIE_COMPARISONS = [
     ("Бургер (большой)", 600, "🍔"),
     ("Кусок пиццы «Маргарита»", 280, "🍕"),
@@ -269,20 +260,18 @@ def get_user(chat_id):
                         "level": "начинающий", "strength_weeks": 0},
             "garmin_credentials": None,
             "week_structure": None,
-            "preferences": {"quality_days": ["СР"], "rest_days": []},
             "runs": [], "rhr_hist": [],
             "water": {"date": "", "amount": 0, "target": BASE_WATER},
+            "water_history": [],
             "plan_week": {}, "plan_backup": {},
             "recovery": {}, "vars": {},
             "water_sent": [], "garmin_done": [], "morning_done": [], "plan_done": [], "eve_done": [],
-            "tg_offset": 0, "garmin_tokens": {},
-            "last_adjust": "", "last_check": "", "last_error": "",
+            "processed": [], "garmin_tokens": {},
+            "last_check": "", "last_error": "",
             "last_quality": None, "race_mode": None, "race_date": None,
+            "weekly_history": [], "monthly_history": [],
+            "weekly_report_sent": None, "monthly_report_sent": None,
             "onboarding_done": False,
-            "weekly_history": [],
-            "monthly_history": [],
-            "weekly_report_sent": None,
-            "monthly_report_sent": None,
         }
         save_state()
     return STATE["users"][chat_id]
@@ -302,15 +291,9 @@ def tg_api(method, payload):
         return {}
 
 
-def send_telegram(text, chat_id=None, reply_markup=None, mono=False):
+def send_telegram(text, chat_id=None, reply_markup=None):
     chat_id = chat_id or ADMIN_CHAT_ID
     text = str(text)
-    if mono and len(text) <= 3500:
-        payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML"}
-        if reply_markup:
-            payload["reply_markup"] = reply_markup
-        if tg_api("sendMessage", payload).get("ok"):
-            return
     parts = [text[i:i + 3500] for i in range(0, len(text), 3500)] or ["(пусто)"]
     for i, part in enumerate(parts):
         payload = {"chat_id": chat_id, "text": part}
@@ -322,16 +305,18 @@ def send_telegram(text, chat_id=None, reply_markup=None, mono=False):
 def send_photo(chat_id, photo_path, caption=None):
     try:
         with open(photo_path, "rb") as f:
-            files = {"photo": f}
             data = {"chat_id": chat_id}
             if caption:
                 data["caption"] = caption
             r = requests.post("https://api.telegram.org/bot" + TELEGRAM_BOT_TOKEN + "/sendPhoto",
-                              files=files, data=data, timeout=30)
+                              files={"photo": f}, data=data, timeout=60)
             if not r.json().get("ok"):
                 print("Telegram sendPhoto:", r.text[:200])
+                return False
+            return True
     except Exception as e:
         print("Telegram sendPhoto:", e)
+        return False
 
 
 def edit_telegram(chat_id, message_id, text):
@@ -368,8 +353,6 @@ _giga = {"token": None, "exp": 0}
 SYSTEM = ("Ты опытный беговой тренер. Отвечай на русском. "
           "НЕ используй markdown. Каждый раздел начинай с эмодзи и ЗАГЛАВНЫХ. "
           "Пункты начинай с •. Пиши коротко. Используй ТОЛЬКО переданные цифры.")
-
-JSON_SYSTEM = ("Отвечай ТОЛЬКО валидным JSON без пояснений и markdown. Все строки на русском.")
 
 
 def get_gigachat_token():
@@ -417,22 +400,6 @@ def clean_text(t):
     return t.strip()
 
 
-def extract_json(text):
-    s = str(text).strip()
-    s = re.sub(r"^```[a-zA-Z]*", "", s).strip()
-    s = s.replace("```", "").strip()
-    a, b = s.find("{"), s.rfind("}")
-    if a == -1 or b == -1:
-        return None
-    s = s[a:b + 1]
-    for candidate in (s, re.sub(r",\s*([}\]])", r"\1", s)):
-        try:
-            return json.loads(candidate)
-        except Exception:
-            continue
-    return None
-
-
 # ===================== РАСЧЁТ ТЕМПОВ (РЕГРЕССИЯ) =====================
 def linear_regression(xs, ys):
     n = len(xs)
@@ -461,7 +428,7 @@ def get_baselines(user):
     hr_max = 0
     mx = [r.get("hrmax") for r in runs if isinstance(r.get("hrmax"), (int, float)) and r.get("hrmax") > 120]
     if mx:
-        hr_max = max(mx)
+        hr_max = int(max(mx))
 
     hr_rest = 0
     hist = user.get("rhr_hist") or []
@@ -470,18 +437,17 @@ def get_baselines(user):
 
     result = {"easy": 0, "tempo": 0, "interval": 0, "long": 0, "hill": 0, "recovery": 0,
               "hr_max": hr_max, "hr_rest": hr_rest, "count": len(runs),
-              "method": "нет данных", "r2": 0}
+              "method": "нет данных", "r2": 0, "hr_zones": {}}
 
     if len(data) < 3:
-        result["method"] = f"мало данных ({len(data)} точек)"
+        result["method"] = "мало данных (" + str(len(data)) + " точек)"
         return result
 
     data.sort()
     hr_values = [d[0] for d in data]
     pace_values = [d[1] for d in data]
-    hr_range = max(hr_values) - min(hr_values)
 
-    if hr_range < 15:
+    if max(hr_values) - min(hr_values) < 15:
         median_pace = sorted(pace_values)[len(pace_values) // 2]
         result.update({
             "easy": median_pace, "tempo": median_pace - 20, "interval": median_pace - 35,
@@ -532,7 +498,7 @@ def get_baselines(user):
         "long": pace_at_hr((hr_zones["long"][0] + hr_zones["long"][1]) // 2),
         "hill": pace_at_hr((hr_zones["hill"][0] + hr_zones["hill"][1]) // 2),
         "recovery": pace_at_hr((hr_zones["recovery"][0] + hr_zones["recovery"][1]) // 2),
-        "method": f"регрессия (R²={r2:.2f})", "r2": r2,
+        "method": "регрессия (R²=" + f"{r2:.2f}" + ")", "r2": r2,
         "hr_zones": hr_zones,
     })
 
@@ -565,7 +531,7 @@ def get_hr_for_type(b, wtype):
 
 def baseline_text(b):
     if b["count"] < 3:
-        return f"мало данных ({b['count']} тренировок)"
+        return "мало данных (" + str(b["count"]) + " тренировок)"
     parts = [b["method"]]
     if b.get("easy"):
         parts.append("лёгкий " + sec_to_pace(b["easy"]) + " /км")
@@ -601,17 +567,16 @@ def get_next_quality(user):
 
 def generate_sbu():
     exercises = random.sample(SBU_EXERCISES, min(4, len(SBU_EXERCISES)))
-    return "СБУ (10 мин): " + ", ".join(exercises) + ". Каждое упражнение 30-40 сек, отдых 20 сек."
+    return "СБУ (10 мин): " + ", ".join(exercises) + ". Каждое 30-40 сек, отдых 20 сек."
 
 
-def generate_warmup(wtype, b):
+def generate_warmup(b):
     pace = sec_to_pace(b["easy"]) if b.get("easy") else "лёгкий"
-    return (f"Разминка 15 мин: 5 мин растяжка (ноги, спина, плечи), "
-            f"10 мин лёгкий бег ({pace} /км). "
-            f"{generate_sbu()} 4×100 м ускорения.")
+    return ("Разминка 15 мин: 5 мин растяжка (ноги, спина, плечи), 10 мин лёгкий бег (" +
+            pace + " /км). " + generate_sbu() + " Затем 4×100 м ускорения.")
 
 
-def generate_cooldown(wtype, b):
+def generate_cooldown():
     return "Заминка 10 мин: лёгкий бег + растяжка."
 
 
@@ -625,15 +590,14 @@ def get_strength_duration(user):
         return 50
     elif weeks < 8:
         return 55
-    else:
-        return 60
+    return 60
 
 
 def get_strength_program(user):
     inventory = user.get("profile", {}).get("inventory", [])
-    if "гантели" in inventory or "dumbbells" in inventory:
+    if "гантели" in inventory:
         pool = STRENGTH_PROGRAMS.get("dumbbells", [])
-    elif "резинки" in inventory or "bands" in inventory:
+    elif "резинки" in inventory:
         pool = STRENGTH_PROGRAMS.get("bands", [])
     else:
         pool = STRENGTH_PROGRAMS.get("bodyweight", [])
@@ -645,10 +609,10 @@ def get_strength_program(user):
 
 def build_strength_details(user):
     program = get_strength_program(user)
-    lines = [f"💪 Программа: {program['name']}\n"]
+    lines = ["💪 Программа: " + program["name"] + ""]
     for name, sets, tips in program["exercises"]:
-        lines.append(f"• {name} — {sets}")
-        lines.append(f"  📌 {tips}")
+        lines.append("• " + name + " — " + sets)
+        lines.append("  📌 " + tips)
     return "\n".join(lines)
 
 
@@ -676,30 +640,29 @@ def build_week_plan(user):
             dur_min = random.randint(ws["duration"][0], ws["duration"][1])
 
         hr = get_hr_for_type(b, wtype)
-        hr_str = f"{hr[0]}-{hr[1]}" if hr else ""
+        hr_str = str(hr[0]) + "-" + str(hr[1]) if hr else ""
 
         pace = get_pace_for_type(b, wtype)
         pace_str = sec_to_pace(pace) if pace else ""
 
         details = ""
         if wtype in ["Интервалы", "Темповый", "Горки"]:
-            details = generate_warmup(wtype, b) + "\n"
+            details = generate_warmup(b) + "\n"
             if wtype == "Интервалы":
                 reps = random.choice([6, 8, 10])
-                details += f"Основная работа: {reps}×400 м быстро (пульс {hr_str}), отдых 2 мин трусцой.\n"
+                details += "Основная работа: " + str(reps) + "×400 м быстро (пульс " + hr_str + "), отдых 2 мин трусцой.\n"
             elif wtype == "Темповый":
-                details += f"Основная работа: 20-25 мин в темповом темпе ({pace_str} /км, пульс {hr_str}).\n"
+                details += "Основная работа: 20-25 мин в темповом темпе (" + pace_str + " /км, пульс " + hr_str + ").\n"
             elif wtype == "Горки":
                 reps = random.choice([6, 8])
-                details += f"Основная работа: {reps}×подъём в гору 60-90 сек (усилие 90-95%), спуск пешком.\n"
-            details += generate_cooldown(wtype, b)
+                details += "Основная работа: " + str(reps) + "×подъём в гору 60-90 сек (усилие 90-95%), спуск пешком.\n"
+            details += generate_cooldown()
         elif wtype in ["Бег легко", "Восстановительный", "Длительный"]:
-            details = f"Ровно, разговорный темп. Пульс {hr_str}."
+            details = "Ровно, разговорный темп. Пульс " + hr_str + "."
         elif wtype == "Силовая":
             details = build_strength_details(user)
         elif wtype == "Кардио":
-            details = ("Bodyweight кардио: скакалка/бёрпи/mountain climbers/jumping jacks. "
-                       f"Пульс {hr_str}.")
+            details = "Bodyweight кардио: скакалка/бёрпи/mountain climbers/jumping jacks. Пульс " + hr_str + "."
         else:
             details = "Отдых."
 
@@ -712,26 +675,26 @@ def build_week_plan(user):
             "details": details,
         })
 
-    return {"week": week_key(), "days": days, "focus": f"Неделя с {quality_type.lower()} в среду"}
+    return {"week": week_key(), "days": days, "focus": "Неделя с " + quality_type.lower() + " в среду"}
 
 
 def render_week(plan):
     if not plan or not plan.get("days"):
         return "📅 План на неделю ещё не готов. Напиши /newweek"
-    txt = f"📅 НЕДЕЛЯ {plan.get('week', '')}\n🎯 {plan.get('focus', '')}\n\n"
+    txt = "📅 НЕДЕЛЯ " + str(plan.get("week", "")) + "\n🎯 " + str(plan.get("focus", "")) + "\n\n"
     for d in plan["days"]:
         emoji = WORKOUT_TYPES.get(d["type"], {}).get("emoji", "🏃")
-        txt += f"{emoji} {d['day']} — {d['type']}"
+        txt += emoji + " " + d["day"] + " — " + d["type"]
         if d["type"] != "Отдых":
-            txt += f" · {dur_text(d['duration'])}"
+            txt += " · " + dur_text(d["duration"])
             if d.get("hr"):
-                txt += f" · ❤️ {d['hr']} уд/мин"
+                txt += " · ❤️ " + d["hr"] + " уд/мин"
             if d.get("pace"):
-                txt += f" · ⚡ {d['pace']} /км"
+                txt += " · ⚡ " + d["pace"] + " /км"
         txt += "\n"
         if d.get("details"):
             for line in d["details"].split("\n"):
-                txt += f"   {line}\n"
+                txt += "   " + line + "\n"
         txt += "\n"
     return txt
 
@@ -739,7 +702,7 @@ def render_week(plan):
 def generate_week(user, chat_id):
     plan = build_week_plan(user)
     if plan is None:
-        send_telegram("⚠️ Нужно минимум 3 тренировки для расчёта. Потренируйся ещё.", chat_id)
+        send_telegram("⚠️ Нужно минимум 3 тренировки для расчёта темпов. Потренируйся ещё или сделай /import_history.", chat_id)
         return {}
     user["plan_week"] = plan
     user["profile"]["strength_weeks"] = user.get("profile", {}).get("strength_weeks", 0) + 1
@@ -748,15 +711,14 @@ def generate_week(user, chat_id):
     return plan
 
 
-# ===================== ПАРСИНГ ЕСТЕСТВЕННОГО ЯЗЫКА ДЛЯ СТРУКТУРЫ =====================
+# ===================== ПАРСИНГ СТРУКТУРЫ НЕДЕЛИ =====================
 def parse_structure(text):
     text_lower = text.lower()
     structure = []
     found_days = set()
 
     for day_name, day_full in DAY_FULL.items():
-        day_idx = DAY_NAMES.index(day_name)
-        pattern = rf"(?:{day_name}|{day_full}|в\s+{day_full})\s*[:\-]?\s*(\w[\w\s]+?)(?=(?:ПН|ВТ|СР|ЧТ|ПТ|СБ|ВС|понедельник|вторник|среда|четверг|пятница|суббота|воскресенье)|$)"
+        pattern = r"(?:" + day_name + "|" + day_full + r"|в\s+" + day_full + r")\s*[:\-]?\s*(\w[\w\s]+?)(?=(?:ПН|ВТ|СР|ЧТ|ПТ|СБ|ВС|понедельник|вторник|среда|четверг|пятница|суббота|воскресенье)|$)"
         match = re.search(pattern, text_lower)
         if match:
             workout_text = match.group(1).strip()
@@ -773,10 +735,7 @@ def parse_structure(text):
         for day_name in DAY_NAMES:
             if day_name not in found_days:
                 default = next((ws for ws in DEFAULT_WEEK_STRUCTURE if ws["day"] == day_name), None)
-                if default:
-                    structure.append({"day": day_name, "type": default["type"]})
-                else:
-                    structure.append({"day": day_name, "type": "Отдых"})
+                structure.append({"day": day_name, "type": default["type"] if default else "Отдых"})
 
     structure.sort(key=lambda x: DAY_NAMES.index(x["day"]))
     return structure
@@ -786,15 +745,14 @@ def validate_structure(structure, user):
     warnings = []
     types = [d["type"] for d in structure]
 
-    quality_count = sum(1 for t in types if t in QUALITY_TYPES)
-    if quality_count == 0:
+    if sum(1 for t in types if t in QUALITY_TYPES) == 0:
         warnings.append("⚠️ Нет качественной работы (интервалы/темповая/горки). Для прогресса нужна хотя бы одна.")
 
     for i in range(len(types) - 1):
         if types[i] in QUALITY_TYPES and types[i + 1] in QUALITY_TYPES:
-            warnings.append(f"⚠️ Две качественные работы подряд ({DAY_NAMES[i]} и {DAY_NAMES[i+1]}). Это перегруз.")
+            warnings.append("⚠️ Две качественные работы подряд (" + DAY_NAMES[i] + " и " + DAY_NAMES[i + 1] + "). Это перегруз.")
         if types[i] in QUALITY_TYPES and types[i + 1] == "Силовая":
-            warnings.append(f"⚠️ Силовая после качественной ({DAY_NAMES[i+1]} после {DAY_NAMES[i]}). Ноги не восстановятся.")
+            warnings.append("⚠️ Силовая после качественной (" + DAY_NAMES[i + 1] + " после " + DAY_NAMES[i] + "). Ноги не восстановятся.")
 
     long_idx = next((i for i, d in enumerate(structure) if d["type"] == "Длительный"), None)
     if long_idx is not None and long_idx not in [5, 6]:
@@ -843,8 +801,7 @@ def backup_tokens(user):
 def garmin_login(user):
     email, password = get_garmin_credentials(user)
     if not email or not password:
-        raise Exception("Garmin credentials не настроены. Используйте /set_garmin_email и /set_garmin_password")
-    
+        raise Exception("Garmin не настроен. Используй /set_garmin_email и /set_garmin_password")
     restore_tokens(user)
     client = garminconnect.Garmin(email, password)
     try:
@@ -911,7 +868,6 @@ def get_recovery(user, client, date_str):
 
 
 def process_activity(user, chat_id, activity, client):
-    act_id = activity.get("activityId")
     cat = get_category((activity.get("activityType") or {}).get("typeKey", ""))
     date_str = str(activity.get("startTimeLocal", "")).replace("T", " ")[:16]
     dist_km = round((activity.get("distance") or 0) / 1000.0, 2)
@@ -921,27 +877,27 @@ def process_activity(user, chat_id, activity, client):
     pace = mmss((dur_min * 60) / dist_km) if dist_km > 0.05 else "н/д"
     calories = activity.get("calories") or 0
 
-    metrics = f"🏃 {cat.upper()} · {date_str}\n\n"
-    metrics += f"📏 Дистанция: {dist_km} км\n"
-    metrics += f"⏱ Время: {dur_text(dur_min)}\n"
-    metrics += f"⚡ Темп: {pace} /км\n"
-    metrics += f"❤️ Пульс: средний {hr} / макс {hrmax}\n"
-    metrics += f"🔥 Калории: {calories}\n"
+    metrics = "🏃 " + cat.upper() + " · " + date_str + "\n\n"
+    metrics += "📏 Дистанция: " + str(dist_km) + " км\n"
+    metrics += "⏱ Время: " + dur_text(dur_min) + "\n"
+    metrics += "⚡ Темп: " + pace + " /км\n"
+    metrics += "❤️ Пульс: средний " + str(hr) + " / макс " + str(hrmax) + "\n"
+    metrics += "🔥 Калории: " + str(calories) + "\n"
 
     rec = get_recovery(user, client, today())
     if rec.get("sleep_h"):
-        metrics += f"\n😴 Сон: {rec['sleep_h']} ч\n"
+        metrics += "\n😴 Сон: " + str(rec["sleep_h"]) + " ч\n"
     if rec.get("hrv"):
-        metrics += f"📉 HRV: {rec['hrv']} мс"
+        metrics += "📉 HRV: " + str(rec["hrv"]) + " мс"
         if rec.get("hrv_base"):
-            metrics += f" (норма {rec['hrv_base']})"
+            metrics += " (норма " + str(rec["hrv_base"]) + ")"
         metrics += "\n"
 
     send_telegram(metrics, chat_id)
 
     goal = user.get("profile", {}).get("goal") or "не задана"
-    prompt = (f"Цель: {goal}\nТренировка:\n{metrics}\n\n"
-              f"Дай краткий разбор (2-3 предложения) и рекомендацию на следующую тренировку.")
+    prompt = ("Цель: " + goal + "\nТренировка:\n" + metrics + "\n\n"
+              "Дай краткий разбор (2-3 предложения) и рекомендацию на следующую тренировку.")
     analysis = ask_gigachat(prompt)
     send_telegram(analysis, chat_id)
 
@@ -975,14 +931,13 @@ def check_garmin(user, chat_id, manual=False):
         user["last_check"] = now().strftime("%Y-%m-%d %H:%M")
         save_state()
         if manual:
-            send_telegram(f"✅ Проверка выполнена. Новых: {new_count}", chat_id)
+            send_telegram("✅ Проверка выполнена. Новых: " + str(new_count), chat_id)
     except Exception as e:
         print("Garmin:", e)
         if manual:
             send_telegram("⚠️ Ошибка: " + str(e)[:300], chat_id)
 
 
-# ===================== ИМПОРТ ИСТОРИИ =====================
 def import_history(user, chat_id, count=30):
     try:
         client = garmin_login(user)
@@ -1006,12 +961,11 @@ def import_history(user, chat_id, count=30):
 
             if cat == "Бег" and isinstance(hr, (int, float)) and dur_min > 5 and dist_km > 0.5:
                 pace_sec = int(round(dur_min * 60 / dist_km)) if dist_km > 0.05 else 0
-                entry = {
+                runs.append({
                     "date": date_str, "dist": dist_km, "dur": dur_min,
                     "hr": hr, "hrmax": hrmax if isinstance(hrmax, (int, float)) else 0,
                     "type": cat, "pace_sec": pace_sec, "calories": calories,
-                }
-                runs.append(entry)
+                })
 
             processed.add(aid)
             imported += 1
@@ -1022,13 +976,16 @@ def import_history(user, chat_id, count=30):
         save_state()
 
         b = get_baselines(user)
-        msg = (f"✅ Импорт завершён\n\n"
-               f"📥 Обработано: {imported} тренировок\n"
-               f"🏃 Беговых: {len([r for r in runs if r.get('type') == 'Бег'])}\n\n"
-               f"📊 {b['method']}\n"
-               f"⚡ Лёгкий: {sec_to_pace(b['easy']) if b['easy'] else 'н/д'} /км\n"
-               f"⚡ Темповый: {sec_to_pace(b['tempo']) if b.get('tempo') else 'н/д'} /км\n"
-               f"⚡ Интервалы: {sec_to_pace(b['interval']) if b.get('interval') else 'н/д'} /км")
+        msg = ("✅ Импорт завершён\n\n"
+               "📥 Обработано: " + str(imported) + " тренировок\n"
+               "🏃 Беговых: " + str(len([r for r in runs if r.get("type") == "Бег"])) + "\n\n"
+               "📊 " + b["method"] + "\n")
+        if b.get("easy"):
+            msg += "⚡ Лёгкий: " + sec_to_pace(b["easy"]) + " /км\n"
+        if b.get("tempo"):
+            msg += "⚡ Темповый: " + sec_to_pace(b["tempo"]) + " /км\n"
+        if b.get("interval"):
+            msg += "⚡ Интервалы: " + sec_to_pace(b["interval"]) + " /км\n"
         send_telegram(msg, chat_id)
     except Exception as e:
         send_telegram("⚠️ Ошибка импорта: " + str(e)[:300], chat_id)
@@ -1036,23 +993,25 @@ def import_history(user, chat_id, count=30):
 
 # ===================== РЕЖИМ СОРЕВНОВАНИЙ =====================
 def set_race_mode(user, chat_id, date_str, distance):
-    try:
-        race_date = datetime.strptime(date_str, "%d.%m.%Y").replace(tzinfo=TZ)
-    except:
+    race_date = None
+    for fmt in ("%d.%m.%Y", "%Y-%m-%d"):
         try:
-            race_date = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=TZ)
-        except:
-            send_telegram("❌ Формат даты: ДД.ММ.ГГГГ или ГГГГ-ММ-ДД", chat_id)
-            return
+            race_date = datetime.strptime(date_str, fmt).replace(tzinfo=TZ)
+            break
+        except Exception:
+            continue
+    if not race_date:
+        send_telegram("❌ Формат даты: ДД.ММ.ГГГГ или ГГГГ-ММ-ДД", chat_id)
+        return
 
     user["race_mode"] = {"date": race_date.strftime("%Y-%m-%d"), "distance": distance}
     user["race_date"] = race_date.strftime("%Y-%m-%d")
     save_state()
-    send_telegram(f"🏁 Режим соревнований активирован!\n\n"
-                  f"📅 Дата: {race_date.strftime('%d.%m.%Y')}\n"
-                  f"🎯 Дистанция: {distance}\n\n"
-                  f"За 10 дней до старта включится подводка.\n"
-                  f"После гонки — неделя восстановления.", chat_id)
+    send_telegram("🏁 Режим соревнований активирован!\n\n"
+                  "📅 Дата: " + race_date.strftime("%d.%m.%Y") + "\n"
+                  "🎯 Дистанция: " + distance + "\n\n"
+                  "За 10 дней до старта включится подводка.\n"
+                  "После гонки — неделя восстановления.", chat_id)
 
 
 def check_race_mode(user):
@@ -1060,16 +1019,17 @@ def check_race_mode(user):
         return None
     race_date = datetime.strptime(user["race_date"], "%Y-%m-%d").replace(tzinfo=TZ)
     days_until = (race_date - now()).days
-    if days_until <= 10 and days_until >= 0:
+    if 0 <= days_until <= 10:
         return "taper"
     elif days_until == 0:
         return "race"
-    elif days_until < 0 and days_until >= -7:
+    elif -7 <= days_until < 0:
         return "recovery"
     return None
 
 
 def build_taper_week(user):
+    dist = (user.get("race_mode") or {}).get("distance", "")
     days = [
         {"day": "ПН", "type": "Отдых", "duration": 0, "hr": "", "pace": "", "details": "Полный отдых."},
         {"day": "ВТ", "type": "Восстановительный", "duration": 30, "hr": "115-125", "pace": "", "details": "Очень легко + СБУ 5 мин."},
@@ -1077,7 +1037,7 @@ def build_taper_week(user):
         {"day": "ЧТ", "type": "Бег легко", "duration": 25, "hr": "125-135", "pace": "", "details": "20 мин легко + 3×100 м ускорения."},
         {"day": "ПТ", "type": "Отдых", "duration": 0, "hr": "", "pace": "", "details": "Отдых."},
         {"day": "СБ", "type": "Отдых", "duration": 0, "hr": "", "pace": "", "details": "Полный отдых. Можно прогулка."},
-        {"day": "ВС", "type": "Длительный", "duration": 0, "hr": "", "pace": "", "details": f"🏁 ГОНКА {user['race_mode']['distance']}!"},
+        {"day": "ВС", "type": "Длительный", "duration": 0, "hr": "", "pace": "", "details": "🏁 ГОНКА " + dist + "!"},
     ]
     return {"week": week_key(), "days": days, "focus": "Подводка к соревнованиям"}
 
@@ -1088,7 +1048,7 @@ def build_recovery_week(user):
         {"day": "ВТ", "type": "Восстановительный", "duration": 30, "hr": "115-125", "pace": "", "details": "Очень легко."},
         {"day": "СР", "type": "Отдых", "duration": 0, "hr": "", "pace": "", "details": "Отдых или прогулка."},
         {"day": "ЧТ", "type": "Бег легко", "duration": 35, "hr": "125-135", "pace": "", "details": "Лёгкий бег."},
-        {"day": "ПТ", "type": "Силовая", "duration": 30, "hr": "", "pace": "", "details": "Лёгкая силовая."},
+        {"day": "ПТ", "type": "Силовая", "duration": 30, "hr": "", "pace": "", "details": "Лёгкая силовая верх+кор."},
         {"day": "СБ", "type": "Кардио", "duration": 30, "hr": "120-130", "pace": "", "details": "Лёгкое кардио."},
         {"day": "ВС", "type": "Бег легко", "duration": 50, "hr": "130-140", "pace": "", "details": "Лёгкий бег."},
     ]
@@ -1099,6 +1059,11 @@ def build_recovery_week(user):
 def get_water(user):
     w = user.get("water") or {}
     if w.get("date") != today():
+        if w.get("date"):
+            hist = user.get("water_history") or []
+            hist.append({"date": w["date"], "amount": w.get("amount", 0),
+                         "target": w.get("target", BASE_WATER)})
+            user["water_history"] = hist[-60:]
         w = {"date": today(), "amount": 0, "target": BASE_WATER}
         user["water"] = w
         save_state()
@@ -1121,6 +1086,264 @@ def water_markup():
          {"text": "🚰 Свой объём", "callback_data": "water_custom"}]]}
 
 
+# ===================== ОТЧЁТЫ =====================
+def get_weekly_stats(user):
+    runs = user.get("runs") or []
+    week_ago = (now() - timedelta(days=7)).strftime("%Y-%m-%d")
+    week_runs = [r for r in runs if r.get("date", "")[:10] >= week_ago]
+    if not week_runs:
+        return None
+
+    running_runs = [r for r in week_runs if r.get("type") == "Бег"]
+    avg_pace = 0
+    if running_runs:
+        paces = [r["pace_sec"] for r in running_runs if r.get("pace_sec")]
+        if paces:
+            avg_pace = sum(paces) // len(paces)
+
+    hrs = [r["hr"] for r in week_runs if isinstance(r.get("hr"), (int, float))]
+    avg_hr = int(sum(hrs) / len(hrs)) if hrs else 0
+
+    wh = user.get("water_history") or []
+    week_water = [x for x in wh if x.get("date", "") >= week_ago]
+    water_drunk = sum(x.get("amount", 0) for x in week_water)
+    water_target = sum(x.get("target", 0) for x in week_water)
+
+    return {
+        "week": week_key(),
+        "total_km": round(sum(r.get("dist", 0) for r in week_runs), 1),
+        "total_time": sum(r.get("dur", 0) for r in week_runs),
+        "total_calories": int(sum(r.get("calories", 0) for r in week_runs)),
+        "avg_pace": avg_pace,
+        "avg_hr": avg_hr,
+        "run_count": len(running_runs),
+        "total_count": len(week_runs),
+        "water_drunk": water_drunk,
+        "water_target": water_target,
+    }
+
+
+def get_calorie_comparisons(calories):
+    comparisons = []
+    for name, kcal, emoji in CALORIE_COMPARISONS:
+        count = int(calories // kcal)
+        if 1 <= count <= 30:
+            comparisons.append((name, count, emoji))
+    if len(comparisons) <= 2:
+        return comparisons
+    return random.sample(comparisons, 2)
+
+
+def get_font(size):
+    try:
+        from PIL import ImageFont
+        font_path = os.path.join(BASE_DIR, "DejaVuSans.ttf")
+        if os.path.exists(font_path):
+            return ImageFont.truetype(font_path, size)
+        return ImageFont.load_default()
+    except Exception:
+        return None
+
+
+def create_weekly_report_image(stats, comparisons, prev=None):
+    try:
+        from PIL import Image, ImageDraw
+    except Exception:
+        return None
+
+    width, height = 1080, 1920
+    img = Image.new("RGB", (width, height), color=(26, 31, 46))
+    draw = ImageDraw.Draw(img)
+
+    font_title = get_font(52)
+    font_text = get_font(38)
+    font_small = get_font(30)
+
+    y = 60
+    draw.text((60, y), "ОТЧЁТ ЗА НЕДЕЛЮ " + str(stats["week"]), fill="white", font=font_title)
+    y += 90
+
+    lines = [
+        "Тренировок: " + str(stats["total_count"]) + " (беговых: " + str(stats["run_count"]) + ")",
+        "Километраж: " + str(stats["total_km"]) + " км",
+        "Время: " + dur_text(stats["total_time"]),
+    ]
+    if stats["avg_pace"]:
+        lines.append("Средний темп: " + sec_to_pace(stats["avg_pace"]) + " /км")
+    if stats["avg_hr"]:
+        lines.append("Средний пульс: " + str(stats["avg_hr"]) + " уд/мин")
+    lines.append("Сожжено: " + str(stats["total_calories"]) + " ккал")
+
+    for line in lines:
+        draw.text((60, y), line, fill="white", font=font_text)
+        y += 56
+
+    y += 20
+    drunk = stats.get("water_drunk", 0)
+    target = stats.get("water_target", 0)
+    if target > 0:
+        diff = target - drunk
+        if diff > 0:
+            water_line = "Вода: " + str(drunk) + " мл из " + str(target) + " мл (не дотянул " + str(diff) + " мл)"
+        else:
+            water_line = "Вода: " + str(drunk) + " мл из " + str(target) + " мл (норма выполнена!)"
+        draw.text((60, y), water_line, fill=(122, 199, 255), font=font_text)
+        y += 56
+
+    y += 10
+    if prev:
+        km_diff = stats["total_km"] - prev.get("total_km", 0)
+        sign = "+" if km_diff >= 0 else ""
+        draw.text((60, y), "К прошлой неделе: " + sign + f"{km_diff:.1f}" + " км",
+                  fill=(154, 222, 128), font=font_small)
+    else:
+        draw.text((60, y), "Это твоя первая неделя — добро пожаловать!",
+                  fill=(251, 146, 60), font=font_small)
+    y += 46
+
+    if comparisons:
+        y += 10
+        comp = " или ".join([str(c) + " " + n.lower() for n, c, e in comparisons])
+        draw.text((60, y), "Это как " + comp, fill=(251, 146, 60), font=font_small)
+
+    img_path = os.path.join(tempfile.gettempdir(), "weekly_report_" + str(stats["week"]) + ".png")
+    img.save(img_path)
+    return img_path
+
+
+def weekly_report_text(stats, comparisons, prev=None):
+    """Текстовый fallback, если картинка не создалась"""
+    report = "📊 ОТЧЁТ ЗА НЕДЕЛЮ " + str(stats["week"]) + "\n\n"
+    report += "✅ Тренировок: " + str(stats["total_count"]) + " (беговых: " + str(stats["run_count"]) + ")\n"
+    report += "📏 Километраж: " + str(stats["total_km"]) + " км\n"
+    report += "⏱ Время: " + dur_text(stats["total_time"]) + "\n"
+    if stats["avg_pace"]:
+        report += "⚡ Средний темп: " + sec_to_pace(stats["avg_pace"]) + " /км\n"
+    if stats["avg_hr"]:
+        report += "❤️ Средний пульс: " + str(stats["avg_hr"]) + " уд/мин\n"
+    report += "🔥 Сожжено: " + str(stats["total_calories"]) + " ккал\n"
+
+    target = stats.get("water_target", 0)
+    if target > 0:
+        drunk = stats.get("water_drunk", 0)
+        diff = target - drunk
+        if diff > 0:
+            report += "💧 Вода: " + str(drunk) + " мл из " + str(target) + " мл (не дотянул " + str(diff) + " мл)\n"
+        else:
+            report += "💧 Вода: " + str(drunk) + " мл из " + str(target) + " мл (норма выполнена!)\n"
+
+    if prev:
+        km_diff = stats["total_km"] - prev.get("total_km", 0)
+        sign = "+" if km_diff >= 0 else ""
+        report += "\n📈 К прошлой неделе: " + sign + f"{km_diff:.1f}" + " км\n"
+    else:
+        report += "\n🎉 Это твоя первая неделя — добро пожаловать!\n"
+
+    if comparisons:
+        comp = " или ".join([str(c) + " " + n.lower() + " " + e for n, c, e in comparisons])
+        report += "\n🔥 Это как " + comp + "\n"
+    return report
+
+
+def generate_weekly_report(user, chat_id):
+    stats = get_weekly_stats(user)
+    if not stats or stats["run_count"] < 2:
+        return
+
+    user["weekly_report_sent"] = week_key()
+
+    history = user.get("weekly_history") or []
+    prev = history[-1] if history else None
+    history.append(stats)
+    user["weekly_history"] = history[-52:]
+
+    comparisons = get_calorie_comparisons(stats["total_calories"])
+    img_path = create_weekly_report_image(stats, comparisons, prev)
+
+    if img_path and send_photo(chat_id, img_path, caption="📊 Отчёт за неделю " + str(stats["week"])):
+        try:
+            os.remove(img_path)
+        except Exception:
+            pass
+    else:
+        send_telegram(weekly_report_text(stats, comparisons, prev), chat_id)
+
+    save_state()
+
+
+def generate_monthly_report(user, chat_id):
+    runs = user.get("runs") or []
+    month_start = (now() - timedelta(days=30)).strftime("%Y-%m-%d")
+    month_runs = [r for r in runs if r.get("date", "")[:10] >= month_start]
+    if not month_runs:
+        return
+
+    user["monthly_report_sent"] = now().strftime("%Y-%m")
+
+    total_km = round(sum(r.get("dist", 0) for r in month_runs), 1)
+    total_time = sum(r.get("dur", 0) for r in month_runs)
+    total_cal = int(sum(r.get("calories", 0) for r in month_runs))
+
+    running = [r for r in month_runs if r.get("type") == "Бег"]
+    avg_pace = 0
+    if running:
+        paces = [r["pace_sec"] for r in running if r.get("pace_sec")]
+        if paces:
+            avg_pace = sum(paces) // len(paces)
+
+    wh = user.get("water_history") or []
+    month_water = [x for x in wh if x.get("date", "") >= month_start]
+    w_drunk = sum(x.get("amount", 0) for x in month_water)
+    w_target = sum(x.get("target", 0) for x in month_water)
+
+    mh = user.get("monthly_history") or []
+    prev = mh[-1] if mh else None
+    mh.append({"month": now().strftime("%Y-%m"), "km": total_km, "time": total_time,
+               "calories": total_cal, "avg_pace": avg_pace, "count": len(month_runs)})
+    user["monthly_history"] = mh[-12:]
+
+    report = "📊 МЕСЯЧНЫЙ ОТЧЁТ " + now().strftime("%B %Y") + "\n\n"
+    report += "🏃 Тренировок: " + str(len(month_runs)) + "\n"
+    report += "📏 Километраж: " + str(total_km) + " км\n"
+    report += "⏱ Время: " + dur_text(total_time) + "\n"
+    report += "🔥 Калории: " + str(total_cal) + " ккал\n"
+    if avg_pace:
+        report += "⚡ Средний темп: " + sec_to_pace(avg_pace) + " /км\n"
+    if w_target > 0:
+        diff = w_target - w_drunk
+        if diff > 0:
+            report += "💧 Вода: " + str(w_drunk) + " мл из " + str(w_target) + " мл (не дотянул " + str(diff) + " мл)\n"
+        else:
+            report += "💧 Вода: " + str(w_drunk) + " мл из " + str(w_target) + " мл (норма выполнена!)\n"
+
+    if prev:
+        km_diff = total_km - prev.get("km", 0)
+        sign = "+" if km_diff >= 0 else ""
+        report += "\n📈 К прошлому месяцу: " + sign + f"{km_diff:.1f}" + " км\n"
+    else:
+        report += "\n🎉 Это твой первый месяц с ботом — отличная база для старта!\n"
+
+    comparisons = get_calorie_comparisons(total_cal)
+    if comparisons:
+        comp = " или ".join([str(c) + " " + n.lower() + " " + e for n, c, e in comparisons])
+        report += "\n🔥 Это как " + comp + "\n"
+
+    if running:
+        longest = max(running, key=lambda r: r.get("dist", 0))
+        fastest = min([r for r in running if r.get("pace_sec")], key=lambda r: r["pace_sec"], default=None)
+        report += "\n🏆 ДОСТИЖЕНИЯ МЕСЯЦА\n"
+        report += "• Самая длинная: " + str(longest.get("dist", 0)) + " км (" + str(longest.get("date", ""))[:10] + ")\n"
+        if fastest:
+            report += "• Самая быстрая: " + sec_to_pace(fastest["pace_sec"]) + " /км (" + str(fastest.get("date", ""))[:10] + ")\n"
+
+    goal = user.get("profile", {}).get("goal")
+    if goal and avg_pace:
+        report += "\n🎯 Цель: " + goal + "\nСредний темп месяца: " + sec_to_pace(avg_pace) + " /км — держим курс!\n"
+
+    send_telegram(report, chat_id)
+    save_state()
+
+
 # ===================== ПЛАНИРОВЩИК =====================
 def mark(user, bucket, key, limit=60):
     items = list(user.get(bucket) or [])
@@ -1139,7 +1362,7 @@ def scheduler():
             n = now()
             d = n.strftime("%Y-%m-%d")
 
-            for chat_id, user in STATE["users"].items():
+            for chat_id, user in list(STATE["users"].items()):
                 if not user.get("onboarding_done"):
                     continue
 
@@ -1149,7 +1372,8 @@ def scheduler():
                     if mark(user, "water_sent", d + "-" + str(n.hour)):
                         w = get_water(user)
                         left = max(0, int(w["target"]) - int(w["amount"]))
-                        send_telegram(f"💧 ВРЕМЯ ПИТЬ ВОДУ\n\nВыпито: {w['amount']} мл из {w['target']} мл\nОсталось: {left} мл",
+                        send_telegram("💧 ВРЕМЯ ПИТЬ ВОДУ\n\nВыпито: " + str(w["amount"]) + " мл из " +
+                                      str(w["target"]) + " мл\nОсталось: " + str(left) + " мл",
                                       chat_id, reply_markup=water_markup())
 
                 if n.hour == EVENING_HOUR and EVENING_MIN <= n.minute < EVENING_MIN + 3:
@@ -1172,18 +1396,16 @@ def scheduler():
                         if plan:
                             user["plan_week"] = plan
                             save_state()
-                            send_telegram(f"📅 План на неделю готов!\n\n{render_week(plan)}", chat_id)
+                            send_telegram("📅 План на неделю готов!\n\n" + render_week(plan), chat_id)
 
                 # Еженедельный отчёт: понедельник 9:00
                 if n.weekday() == 0 and n.hour == 9 and n.minute < 2:
-                    last_report = user.get("weekly_report_sent")
-                    if last_report != week_key():
+                    if user.get("weekly_report_sent") != week_key():
                         generate_weekly_report(user, chat_id)
 
                 # Месячный отчёт: 1-е число 9:00
                 if n.day == 1 and n.hour == 9 and n.minute < 2:
-                    last_report = user.get("monthly_report_sent")
-                    if last_report != n.strftime("%Y-%m"):
+                    if user.get("monthly_report_sent") != n.strftime("%Y-%m"):
                         generate_monthly_report(user, chat_id)
         except Exception as e:
             print("Планировщик:", e)
@@ -1198,14 +1420,14 @@ def send_tomorrow_reminder(user, chat_id):
     idx = (now().weekday() + 1) % 7
     d = days[idx]
     emoji = WORKOUT_TYPES.get(d["type"], {}).get("emoji", "🏃")
-    txt = f"🌙 ЗАВТРА ({DAY_FULL.get(d['day'], d['day'])})\n\n"
-    txt += f"{emoji} {d['type']}"
+    txt = "🌙 ЗАВТРА (" + DAY_FULL.get(d["day"], d["day"]) + ")\n\n"
+    txt += emoji + " " + d["type"]
     if d["type"] != "Отдых":
-        txt += f" · {dur_text(d['duration'])}"
+        txt += " · " + dur_text(d["duration"])
         if d.get("hr"):
-            txt += f" · ❤️ {d['hr']}"
+            txt += " · ❤️ " + d["hr"]
         if d.get("pace"):
-            txt += f" · ⚡ {d['pace']}"
+            txt += " · ⚡ " + d["pace"]
     txt += "\n\n"
     if d.get("details"):
         txt += d["details"] + "\n\n"
@@ -1220,129 +1442,6 @@ def send_tomorrow_reminder(user, chat_id):
     send_telegram(txt, chat_id, reply_markup=markup)
 
 
-# ===================== ГЕНЕРАЦИЯ ОТЧЁТОВ =====================
-def get_weekly_stats(user):
-    """Собирает статистику за последнюю неделю"""
-    runs = user.get("runs") or []
-    week_ago = now() - timedelta(days=7)
-    week_runs = [r for r in runs if r.get("date") and datetime.strptime(r["date"][:10], "%Y-%m-%d").replace(tzinfo=TZ) >= week_ago]
-    
-    if not week_runs:
-        return None
-    
-    total_km = sum(r.get("dist", 0) for r in week_runs)
-    total_time = sum(r.get("dur", 0) for r in week_runs)
-    total_calories = sum(r.get("calories", 0) for r in week_runs)
-    
-    running_runs = [r for r in week_runs if r.get("type") == "Бег"]
-    avg_pace = 0
-    if running_runs:
-        paces = [r.get("pace_sec", 0) for r in running_runs if r.get("pace_sec")]
-        avg_pace = sum(paces) // len(paces) if paces else 0
-    
-    avg_hr = 0
-    hrs = [r.get("hr") for r in week_runs if isinstance(r.get("hr"), (int, float))]
-    if hrs:
-        avg_hr = int(sum(hrs) / len(hrs))
-    
-    return {
-        "week": week_key(),
-        "total_km": round(total_km, 1),
-        "total_time": total_time,
-        "total_calories": total_calories,
-        "avg_pace": avg_pace,
-        "avg_hr": avg_hr,
-        "run_count": len(running_runs),
-        "total_count": len(week_runs),
-    }
-
-
-def get_calorie_comparisons(calories):
-    """Возвращает 2 случайных сравнения"""
-    comparisons = []
-    for name, kcal, emoji in CALORIE_COMPARISONS:
-        count = calories // kcal
-        if count >= 1:
-            comparisons.append((name, count, emoji))
-    
-    if len(comparisons) <= 2:
-        return comparisons
-    
-    return random.sample(comparisons, 2)
-
-
-def generate_weekly_report(user, chat_id):
-    """Генерирует и отправляет еженедельный отчёт"""
-    stats = get_weekly_stats(user)
-    if not stats or stats["run_count"] < 2:
-        return
-    
-    user["weekly_report_sent"] = week_key()
-    
-    # Сравниваем с прошлой неделей
-    history = user.get("weekly_history") or []
-    last_week = history[-1] if history else None
-    
-    report = f"📊 ОТЧЁТ ЗА НЕДЕЛЮ {week_key()}\n\n"
-    report += f"✅ Выполнение плана: {stats['total_count']} тренировок\n"
-    report += f"📏 Общий километраж: {stats['total_km']} км\n"
-    report += f"⏱ Общее время: {dur_text(stats['total_time'])}\n"
-    if stats["avg_pace"]:
-        report += f"⚡ Средний темп: {sec_to_pace(stats['avg_pace'])} /км\n"
-    report += f"❤️ Средний пульс: {stats['avg_hr']} уд/мин\n"
-    report += f"🔥 Сожжено: {stats['total_calories']} ккал\n"
-    
-    # Сравнение с прошлой неделей
-    if last_week:
-        km_diff = stats["total_km"] - last_week.get("total_km", 0)
-        km_pct = (km_diff / last_week["total_km"] * 100) if last_week["total_km"] > 0 else 0
-        report += f"\n📈 Километраж: {'+' if km_diff > 0 else ''}{km_diff:.1f} км ({km_pct:+.0f}% к прошлой неделе)\n"
-    else:
-        report += "\n🎉 Это твоя первая неделя — добро пожаловать!\n"
-    
-    # Сравнение калорий с едой
-    comparisons = get_calorie_comparisons(stats["total_calories"])
-    if comparisons:
-        comp_text = " или ".join([f"{count} {name} {emoji}" for name, count, emoji in comparisons[:2]])
-        report += f"\n🔥 Это как {comp_text}\n"
-    
-    send_telegram(report, chat_id)
-    save_state()
-
-
-def generate_monthly_report(user, chat_id):
-    """Генерирует и отправляет месячный отчёт"""
-    runs = user.get("runs") or []
-    month_ago = now() - timedelta(days=30)
-    month_runs = [r for r in runs if r.get("date") and datetime.strptime(r["date"][:10], "%Y-%m-%d").replace(tzinfo=TZ) >= month_ago]
-    
-    if not month_runs:
-        return
-    
-    user["monthly_report_sent"] = now().strftime("%Y-%m")
-    
-    total_km = sum(r.get("dist", 0) for r in month_runs)
-    total_time = sum(r.get("dur", 0) for r in month_runs)
-    total_calories = sum(r.get("calories", 0) for r in month_runs)
-    
-    running_runs = [r for r in month_runs if r.get("type") == "Бег"]
-    avg_pace = 0
-    if running_runs:
-        paces = [r.get("pace_sec", 0) for r in running_runs if r.get("pace_sec")]
-        avg_pace = sum(paces) // len(paces) if paces else 0
-    
-    report = f"📊 МЕСЯЧНЫЙ ОТЧЁТ {now().strftime('%B %Y')}\n\n"
-    report += f"📏 Километраж: {total_km:.1f} км\n"
-    report += f"⏱ Время: {dur_text(total_time)}\n"
-    report += f"🔥 Калории: {total_calories} ккал\n"
-    if avg_pace:
-        report += f"⚡ Средний темп: {sec_to_pace(avg_pace)} /км\n"
-    report += f"🏃 Тренировок: {len(month_runs)}\n"
-    
-    send_telegram(report, chat_id)
-    save_state()
-
-
 # ===================== ОНБОРДИНГ =====================
 def start_onboarding(chat_id):
     user = get_user(chat_id)
@@ -1350,6 +1449,18 @@ def start_onboarding(chat_id):
     save_state()
     send_telegram("👋 Привет! Я твой персональный ИИ-тренер.\n\n"
                   "Давай познакомимся. Как к тебе обращаться?", chat_id)
+
+
+def finish_onboarding(user, chat_id):
+    user["onboarding_done"] = True
+    for key in ("onboarding_step", "pending_structure"):
+        if key in user:
+            del user[key]
+    save_state()
+    send_telegram("✅ Онбординг завершён!\n\n"
+                  "Напиши /import_history — я подтяну последние 30 тренировок из Garmin "
+                  "и рассчитаю твои рабочие темпы и пульс.\n\n"
+                  "Потом напиши /newweek — соберу план на неделю.", chat_id)
 
 
 def handle_onboarding(chat_id, text):
@@ -1360,14 +1471,14 @@ def handle_onboarding(chat_id, text):
         user["profile"]["name"] = text.strip()
         user["onboarding_step"] = 2
         save_state()
-        send_telegram(f"Приятно познакомиться, {user['profile']['name']}! 🎯\n\n"
+        send_telegram("Приятно познакомиться, " + user["profile"]["name"] + "! 🎯\n\n"
                       "Какая у тебя цель в беге?\n"
                       "(например: пробежать полумарафон, похудеть, улучшить результат на 10К)", chat_id)
     elif step == 2:
         user["profile"]["goal"] = text.strip()
         user["onboarding_step"] = 3
         save_state()
-        send_telegram("🔐 Для работы с Garmin мне нужны твои учётные данные.\n\n"
+        send_telegram("🔐 Для работы с Garmin нужны твои учётные данные.\n\n"
                       "Напиши свой email от Garmin Connect:", chat_id)
     elif step == 3:
         if "@" not in text:
@@ -1394,10 +1505,7 @@ def handle_onboarding(chat_id, text):
                       "Напиши цифры через запятую, например: 1, 3", chat_id)
     elif step == 5:
         inventory_map = {"1": "ничего", "2": "резинки", "3": "гантели", "4": "турник", "5": "штанга", "6": "зал"}
-        inventory = []
-        for num in text.replace(",", " ").split():
-            if num in inventory_map:
-                inventory.append(inventory_map[num])
+        inventory = [inventory_map[n] for n in text.replace(",", " ").split() if n in inventory_map]
         if not inventory:
             inventory = ["ничего"]
         user["profile"]["inventory"] = inventory
@@ -1408,15 +1516,12 @@ def handle_onboarding(chat_id, text):
                       "2️⃣ Кор (пресс, поясница)\n"
                       "3️⃣ Низ (ноги, ягодицы)\n"
                       "4️⃣ Комплекс (всё тело)\n\n"
-                      "⚠️ Учти: после тяжёлых беговых дней (среда, воскресенье) я автоматически ставлю только верх + кор, "
-                      "чтобы ноги успели восстановиться.\n\n"
+                      "⚠️ После тяжёлых беговых дней (среда, воскресенье) я автоматически "
+                      "ставлю только верх + кор, чтобы ноги успели восстановиться.\n\n"
                       "Напиши цифры, например: 1, 2", chat_id)
     elif step == 6:
         priority_map = {"1": "верх", "2": "кор", "3": "низ", "4": "комплекс"}
-        priority = []
-        for num in text.replace(",", " ").split():
-            if num in priority_map:
-                priority.append(priority_map[num])
+        priority = [priority_map[n] for n in text.replace(",", " ").split() if n in priority_map]
         if not priority:
             priority = ["верх", "кор"]
         user["profile"]["priority"] = "+".join(priority)
@@ -1428,8 +1533,7 @@ def handle_onboarding(chat_id, text):
                       "3️⃣ Продвинутый (бегаю 3+ года)", chat_id)
     elif step == 7:
         level_map = {"1": "начинающий", "2": "средний", "3": "продвинутый"}
-        level = level_map.get(text.strip(), "начинающий")
-        user["profile"]["level"] = level
+        user["profile"]["level"] = level_map.get(text.strip(), "начинающий")
         user["onboarding_step"] = 8
         save_state()
         send_telegram("📅 Хочешь стандартную структуру недели или задать свою?\n\n"
@@ -1441,46 +1545,32 @@ def handle_onboarding(chat_id, text):
                       "ПТ: Лёгкий бег\n"
                       "СБ: Кардио\n"
                       "ВС: Длительный\n\n"
-                      "Напиши 'стандарт' или опиши свою структуру (например: 'ПН отдых, ВТ легкий бег, ...')", chat_id)
+                      "Напиши 'стандарт' или опиши свою (например: 'ПН отдых, ВТ легкий бег, ...')", chat_id)
     elif step == 8:
         if text.lower().strip() == "стандарт":
             user["week_structure"] = None
+            finish_onboarding(user, chat_id)
         else:
             structure = parse_structure(text)
             warnings = validate_structure(structure, user)
             if warnings:
-                warning_text = "\n".join(warnings)
-                send_telegram(f"⚠️ Вижу несколько моментов:\n\n{warning_text}\n\n"
-                              f"Всё равно применить? (Да / Нет)", chat_id)
+                send_telegram("⚠️ Вижу несколько моментов:\n\n" + "\n".join(warnings) +
+                              "\n\nВсё равно применить? (Да / Нет)", chat_id)
                 user["pending_structure"] = structure
                 user["onboarding_step"] = 9
                 save_state()
-                return
             else:
                 user["week_structure"] = structure
-        user["onboarding_done"] = True
-        if "onboarding_step" in user:
-            del user["onboarding_step"]
-        save_state()
-        send_telegram("✅ Отлично! Онбординг завершён.\n\n"
-                      "Теперь напиши /import_history — я подтяну твои последние 30 тренировок из Garmin, "
-                      "и мы сможем рассчитать твои рабочие темпы и пульс.\n\n"
-                      "После этого напиши /newweek — я сгенерирую план на неделю.", chat_id)
+                finish_onboarding(user, chat_id)
     elif step == 9:
         if text.lower().strip() in ["да", "yes", "ок", "ok"]:
             user["week_structure"] = user.get("pending_structure")
         else:
             user["week_structure"] = None
-        if "pending_structure" in user:
-            del user["pending_structure"]
-        user["onboarding_done"] = True
-        if "onboarding_step" in user:
-            del user["onboarding_step"]
-        save_state()
-        send_telegram("✅ Онбординг завершён! Напиши /import_history, затем /newweek.", chat_id)
+        finish_onboarding(user, chat_id)
 
 
-# ===================== ОБРАБОТКА ЕСТЕСТВЕННОГО ЯЗЫКА =====================
+# ===================== ЕСТЕСТВЕННЫЙ ЯЗЫК =====================
 def handle_natural_language(user, chat_id, text):
     text_lower = text.lower()
 
@@ -1492,23 +1582,22 @@ def handle_natural_language(user, chat_id, text):
             send_telegram("Плана на неделю ещё нет.", chat_id)
             return
         today_idx = now().weekday()
-        if today_idx < len(days):
-            old_type = days[today_idx]["type"]
-            days[today_idx] = {"day": DAY_NAMES[today_idx], "type": "Отдых", "duration": 0,
-                               "hr": "", "pace": "", "details": "Отдых по запросу."}
-            user["plan_week"] = plan
-            save_state()
-            send_telegram(f"✅ Сегодня ({DAY_NAMES[today_idx]}) — отдых (было: {old_type})", chat_id)
+        old_type = days[today_idx]["type"]
+        days[today_idx] = {"day": DAY_NAMES[today_idx], "type": "Отдых", "duration": 0,
+                           "hr": "", "pace": "", "details": "Отдых по запросу."}
+        user["plan_week"] = plan
+        save_state()
+        send_telegram("✅ Сегодня (" + DAY_NAMES[today_idx] + ") — отдых (было: " + old_type + ")", chat_id)
         return
 
-    if "длительн" in text_lower and ("суббот" in text_lower or "сб" in text_lower):
+    if "длительн" in text_lower and ("суббот" in text_lower or "сб " in text_lower or text_lower.endswith("сб")):
         plan = user.get("plan_week") or {}
         days = plan.get("days") or []
         if len(days) < 7:
             send_telegram("Плана нет.", chat_id)
             return
         days[4] = {"day": "ПТ", "type": "Отдых", "duration": 0, "hr": "", "pace": "", "details": "Отдых перед длительной."}
-        long_run = days[6].copy()
+        long_run = dict(days[6])
         days[5] = long_run
         days[5]["day"] = "СБ"
         days[6] = {"day": "ВС", "type": "Отдых", "duration": 0, "hr": "", "pace": "", "details": "Восстановление после длительной."}
@@ -1518,16 +1607,17 @@ def handle_natural_language(user, chat_id, text):
         return
 
     add_words = ["добавь", "добавить", "хочу"]
-    workout_types = ["легкий бег", "лёгкий бег", "кардио", "силовую", "силовая"]
-    if any(word in text_lower for word in add_words) and any(w in text_lower for w in workout_types):
+    workout_words = ["легкий бег", "лёгкий бег", "кардио", "силовую", "силовая"]
+    if any(word in text_lower for word in add_words) and any(w in text_lower for w in workout_words):
         plan = user.get("plan_week") or {}
         days = plan.get("days") or []
         if len(days) < 7:
             send_telegram("Плана нет.", chat_id)
             return
         today_idx = now().weekday()
-        if today_idx < len(days) and days[today_idx]["type"] != "Отдых":
-            send_telegram(f"⚠️ Сегодня уже есть тренировка: {days[today_idx]['type']}. Точно хочешь добавить ещё одну? Напиши 'да, добавь'.", chat_id)
+        if days[today_idx]["type"] != "Отдых":
+            send_telegram("⚠️ Сегодня уже есть тренировка: " + days[today_idx]["type"] +
+                          ". Точно хочешь добавить ещё одну? Напиши 'да, добавь'.", chat_id)
             user["vars"] = {"confirm_add": True}
             save_state()
             return
@@ -1540,42 +1630,82 @@ def handle_natural_language(user, chat_id, text):
         b = get_baselines(user)
         hr = get_hr_for_type(b, wtype)
         days[today_idx] = {"day": DAY_NAMES[today_idx], "type": wtype, "duration": 40,
-                           "hr": f"{hr[0]}-{hr[1]}" if hr else "", "pace": "", "details": "Добавлено по запросу."}
+                           "hr": str(hr[0]) + "-" + str(hr[1]) if hr else "", "pace": "",
+                           "details": "Добавлено по запросу."}
         user["plan_week"] = plan
         save_state()
-        send_telegram(f"✅ Добавлено: {wtype}\n\n" + render_week(plan), chat_id)
+        send_telegram("✅ Добавлено: " + wtype + "\n\n" + render_week(plan), chat_id)
         return
 
-    if "структур" in text_lower or "недел" in text_lower or "план" in text_lower:
+    if "структур" in text_lower:
         structure = parse_structure(text)
         warnings = validate_structure(structure, user)
         if warnings:
-            warning_text = "\n".join(warnings)
-            send_telegram(f"📋 Предлагаю такую структуру:\n\n" +
-                          "\n".join(f"{d['day']}: {d['type']}" for d in structure) +
-                          f"\n\n⚠️ Но есть моменты:\n{warning_text}\n\nПрименить? (Да / Нет)", chat_id)
+            send_telegram("📋 Предлагаю такую структуру:\n\n" +
+                          "\n".join(d["day"] + ": " + d["type"] for d in structure) +
+                          "\n\n⚠️ Но есть моменты:\n" + "\n".join(warnings) +
+                          "\n\nПрименить? (Да / Нет)", chat_id)
             user["pending_structure"] = structure
             user["vars"] = {"confirm_structure": True}
             save_state()
-            return
         else:
             user["week_structure"] = structure
             save_state()
             send_telegram("✅ Структура сохранена:\n\n" +
-                          "\n".join(f"{d['day']}: {d['type']}" for d in structure) +
+                          "\n".join(d["day"] + ": " + d["type"] for d in structure) +
                           "\n\nБуду использовать её при генерации планов.", chat_id)
-            return
+        return
+
+    # Обычный вопрос тренеру
+    prompt = ("Вопрос спортсмена: " + text + "\n"
+              "Его цель: " + (user.get("profile", {}).get("goal") or "не задана") + "\n"
+              "Восстановление: " + recovery_text(user) + "\n"
+              "Последние тренировки: " + recent_summary(user) + "\n"
+              "Фокус недели: " + str((user.get("plan_week") or {}).get("focus") or "не задан") + "\n\n"
+              "Ответь по шаблону:\n\n💬 ОТВЕТ\n<2-4 предложения>\n\n🎯 ЧТО ДЕЛАТЬ\n• <шаг>\n• <шаг>")
+    send_telegram(ask_gigachat(prompt), chat_id)
+
+
+def recovery_text(user):
+    rec = user.get("recovery") or {}
+    if not rec:
+        return "нет данных"
+    parts = []
+    if rec.get("sleep_h"):
+        parts.append("сон " + str(rec["sleep_h"]) + " ч")
+    if rec.get("hrv"):
+        s = "HRV " + str(rec["hrv"]) + " мс"
+        if rec.get("hrv_base"):
+            s += " (норма " + str(rec["hrv_base"]) + ")"
+        parts.append(s)
+    if rec.get("rhr"):
+        s = "пульс покоя " + str(rec["rhr"])
+        if rec.get("rhr_base"):
+            s += " (обычно " + str(rec["rhr_base"]) + ")"
+        parts.append(s)
+    return ", ".join(parts) if parts else "нет данных"
+
+
+def recent_summary(user):
+    runs = user.get("runs") or []
+    if not runs:
+        return "нет данных"
+    out = []
+    for r in runs[-5:]:
+        out.append(str(r.get("date")) + ": " + str(r.get("dist")) + " км за " +
+                   mmss((r.get("dur") or 0) * 60) + ", ср. пульс " + str(r.get("hr")))
+    return "; ".join(out)
 
 
 # ===================== КОМАНДЫ =====================
 HELP = ("🤖 ПЕРСОНАЛЬНЫЙ ИИ-ТРЕНЕР\n\n"
         "🏃 Анализирует тренировки из Garmin\n"
         "📊 Считает темпы и пульс по твоим данным (регрессия)\n"
-        "📅 Строит планы с фиксированной структурой недели\n"
+        "📅 Строит планы по твоей структуре недели\n"
         "🔄 Чередуёт качественную работу (интервалы/темповая/горки)\n"
         "💧 Напоминает пить воду\n"
         "🏁 Режим соревнований с подводкой\n"
-        "📊 Еженедельные и месячные отчёты с графиками\n\n"
+        "📊 Отчёты: недельный (ПН 9:00) и месячный (1-е число 9:00)\n\n"
         "📅 /week — план на неделю\n"
         "🌙 /tomorrow — что завтра\n"
         "🔄 /newweek — пересобрать неделю\n\n"
@@ -1584,15 +1714,15 @@ HELP = ("🤖 ПЕРСОНАЛЬНЫЙ ИИ-ТРЕНЕР\n\n"
         "🎯 /my_goal — моя цель\n\n"
         "📋 /set_structure <текст> — задать структуру недели\n"
         "🏋️ /set_inventory <текст> — обновить инвентарь\n"
-        "🔐 /set_garmin_email <email> — настроить Garmin email\n"
-        "🔐 /set_garmin_password <пароль> — настроить Garmin пароль\n"
-        "🔍 /garmin_status — проверить статус Garmin\n\n"
+        "🔐 /set_garmin_email <email> — Garmin email\n"
+        "🔐 /set_garmin_password <пароль> — Garmin пароль\n"
+        "🔍 /garmin_status — статус Garmin\n\n"
         "📥 /import_history — импорт 30 тренировок\n"
         "🏁 /race <дата> <дистанция> — режим соревнований\n\n"
         "🩺 /health — восстановление\n"
         "🔍 /check — проверить Garmin\n"
         "⚙️ /status — диагностика\n\n"
-        "Можно писать просто текстом: 'пропускаю', 'перенеси длительную на субботу', 'добавь кардио'")
+        "Можно писать текстом: 'пропускаю', 'перенеси длительную на субботу', 'добавь кардио'")
 
 
 def handle_update(update):
@@ -1611,20 +1741,22 @@ def handle_update(update):
         elif data.startswith("water_"):
             try:
                 amount = int(data.split("_")[1])
-            except:
+            except Exception:
                 return
             w = add_water(user, amount)
             left = max(0, int(w["target"]) - int(w["amount"]))
             edit_telegram(msg["chat"]["id"], msg["message_id"],
-                          f"✅ Записано {amount} мл\nОсталось: {left} мл")
+                          "✅ Записано " + str(amount) + " мл\nОсталось: " + str(left) + " мл")
         elif data == "confirm_tomorrow":
             plan = user.get("plan_week") or {}
             days = plan.get("days") or []
             idx = (now().weekday() + 1) % 7
             if idx < len(days) and days[idx]["type"] == "Отдых":
-                edit_telegram(msg["chat"]["id"], msg["message_id"], "👍 Хорошего отдыха! Восстановление — часть прогресса.")
+                edit_telegram(msg["chat"]["id"], msg["message_id"],
+                              "👍 Хорошего отдыха! Восстановление — часть прогресса.")
             else:
-                edit_telegram(msg["chat"]["id"], msg["message_id"], "✅ Отлично! Увидимся завтра на тренировке.")
+                edit_telegram(msg["chat"]["id"], msg["message_id"],
+                              "✅ Отлично! Увидимся завтра на тренировке.")
         elif data == "skip_tomorrow":
             plan = user.get("plan_week") or {}
             days = plan.get("days") or []
@@ -1653,7 +1785,6 @@ def handle_update(update):
 
     if (user.get("vars") or {}).get("confirm_add") and text.lower() in ["да", "да добавь", "добавь"]:
         user["vars"] = {}
-        save_state()
         plan = user.get("plan_week") or {}
         days = plan.get("days") or []
         today_idx = now().weekday()
@@ -1679,7 +1810,7 @@ def handle_update(update):
         save_state()
         if text.isdigit():
             w = add_water(user, int(text))
-            send_telegram(f"✅ Записано {text} мл\nВсего: {w['amount']} из {w['target']} мл", chat_id)
+            send_telegram("✅ Записано " + text + " мл\nВсего: " + str(w["amount"]) + " из " + str(w["target"]) + " мл", chat_id)
         else:
             send_telegram("Это не число.", chat_id)
         return
@@ -1697,7 +1828,8 @@ def handle_update(update):
     elif text == "/water":
         w = get_water(user)
         left = max(0, int(w["target"]) - int(w["amount"]))
-        send_telegram(f"💧 ВОДА СЕГОДНЯ\n\nВыпито: {w['amount']} мл\nНорма: {w['target']} мл\nОсталось: {left} мл",
+        send_telegram("💧 ВОДА СЕГОДНЯ\n\nВыпито: " + str(w["amount"]) + " мл\nНорма: " +
+                      str(w["target"]) + " мл\nОсталось: " + str(left) + " мл",
                       chat_id, reply_markup=water_markup())
     elif text == "/week":
         send_telegram(render_week(user.get("plan_week")), chat_id)
@@ -1722,10 +1854,10 @@ def handle_update(update):
             structure = parse_structure(structure_text)
             warnings = validate_structure(structure, user)
             if warnings:
-                warning_text = "\n".join(warnings)
-                send_telegram(f"📋 Предлагаю такую структуру:\n\n" +
-                              "\n".join(f"{d['day']}: {d['type']}" for d in structure) +
-                              f"\n\n⚠️ Но есть моменты:\n{warning_text}\n\nПрименить? (Да / Нет)", chat_id)
+                send_telegram("📋 Предлагаю такую структуру:\n\n" +
+                              "\n".join(d["day"] + ": " + d["type"] for d in structure) +
+                              "\n\n⚠️ Но есть моменты:\n" + "\n".join(warnings) +
+                              "\n\nПрименить? (Да / Нет)", chat_id)
                 user["pending_structure"] = structure
                 user["vars"] = {"confirm_structure": True}
                 save_state()
@@ -1733,13 +1865,13 @@ def handle_update(update):
                 user["week_structure"] = structure
                 save_state()
                 send_telegram("✅ Структура сохранена:\n\n" +
-                              "\n".join(f"{d['day']}: {d['type']}" for d in structure), chat_id)
+                              "\n".join(d["day"] + ": " + d["type"] for d in structure), chat_id)
         else:
             send_telegram("Напиши так: /set_structure ПН отдых, ВТ легкий бег, СР силовая, ...", chat_id)
     elif text.startswith("/set_inventory"):
         inventory_text = text[len("/set_inventory"):].strip()
         if inventory_text:
-            user["profile"]["inventory"] = inventory_text.split(", ")
+            user["profile"]["inventory"] = [x.strip() for x in inventory_text.split(",")]
             save_state()
             send_telegram("✅ Инвентарь обновлён: " + ", ".join(user["profile"]["inventory"]), chat_id)
         else:
@@ -1767,20 +1899,19 @@ def handle_update(update):
     elif text == "/garmin_status":
         creds = user.get("garmin_credentials")
         if creds and creds.get("email") and creds.get("password"):
-            send_telegram(f"✅ Garmin настроен\n\nEmail: {creds['email']}\nПароль: {'*' * 8}", chat_id)
+            send_telegram("✅ Garmin настроен\n\nEmail: " + creds["email"] + "\nПароль: ********", chat_id)
         elif GARMIN_EMAIL and GARMIN_PASSWORD:
-            send_telegram(f"⚠️ Используются глобальные credentials\n\nEmail: {GARMIN_EMAIL}\n\n"
-                          f"Рекомендую настроить свои: /set_garmin_email и /set_garmin_password", chat_id)
+            send_telegram("⚠️ Используются глобальные credentials.\nРекомендую настроить свои: "
+                          "/set_garmin_email и /set_garmin_password", chat_id)
         else:
             send_telegram("❌ Garmin не настроен\n\nИспользуй:\n/set_garmin_email <email>\n/set_garmin_password <пароль>", chat_id)
     elif text == "/import_history":
         creds = user.get("garmin_credentials")
-        if not creds or not creds.get("email") or not creds.get("password"):
-            if not GARMIN_EMAIL or not GARMIN_PASSWORD:
-                send_telegram("❌ Сначала настрой Garmin:\n/set_garmin_email <email>\n/set_garmin_password <пароль>", chat_id)
-                return
-        send_telegram("⏳ Импортирую 30 тренировок...", chat_id)
-        threading.Thread(target=import_history, args=(user, chat_id, 30), daemon=True).start()
+        if (not creds or not creds.get("email") or not creds.get("password")) and not (GARMIN_EMAIL and GARMIN_PASSWORD):
+            send_telegram("❌ Сначала настрой Garmin:\n/set_garmin_email <email>\n/set_garmin_password <пароль>", chat_id)
+        else:
+            send_telegram("⏳ Импортирую 30 тренировок...", chat_id)
+            threading.Thread(target=import_history, args=(user, chat_id, 30), daemon=True).start()
     elif text.startswith("/race"):
         parts = text[len("/race"):].strip().split()
         if len(parts) >= 2:
@@ -1791,48 +1922,47 @@ def handle_update(update):
         rec = user.get("recovery") or {}
         txt = "🩺 ВОССТАНОВЛЕНИЕ\n\n"
         if rec.get("sleep_h"):
-            txt += f"😴 Сон: {rec['sleep_h']} ч\n"
+            txt += "😴 Сон: " + str(rec["sleep_h"]) + " ч\n"
         if rec.get("hrv"):
-            txt += f"📉 HRV: {rec['hrv']} мс"
+            txt += "📉 HRV: " + str(rec["hrv"]) + " мс"
             if rec.get("hrv_base"):
-                txt += f" (норма {rec['hrv_base']})"
+                txt += " (норма " + str(rec["hrv_base"]) + ")"
             txt += "\n"
         if rec.get("rhr"):
-            txt += f"❤️ Пульс покоя: {rec['rhr']}"
+            txt += "❤️ Пульс покоя: " + str(rec["rhr"])
             if rec.get("rhr_base"):
-                txt += f" (обычно {rec['rhr_base']})"
+                txt += " (обычно " + str(rec["rhr_base"]) + ")"
             txt += "\n"
         if not rec:
             txt += "Нет данных. Сделай тренировку — бот обновит."
         send_telegram(txt, chat_id)
     elif text == "/check":
         creds = user.get("garmin_credentials")
-        if not creds or not creds.get("email") or not creds.get("password"):
-            if not GARMIN_EMAIL or not GARMIN_PASSWORD:
-                send_telegram("❌ Сначала настрой Garmin:\n/set_garmin_email <email>\n/set_garmin_password <пароль>", chat_id)
-                return
-        send_telegram("⏳ Проверяю Garmin...", chat_id)
-        threading.Thread(target=check_garmin, args=(user, chat_id, True), daemon=True).start()
+        if (not creds or not creds.get("email") or not creds.get("password")) and not (GARMIN_EMAIL and GARMIN_PASSWORD):
+            send_telegram("❌ Сначала настрой Garmin:\n/set_garmin_email <email>\n/set_garmin_password <пароль>", chat_id)
+        else:
+            send_telegram("⏳ Проверяю Garmin...", chat_id)
+            threading.Thread(target=check_garmin, args=(user, chat_id, True), daemon=True).start()
     elif text == "/status":
         w = get_water(user)
         b = get_baselines(user)
         runs = user.get("runs") or []
         txt = "⚙️ ДИАГНОСТИКА\n\n"
-        txt += f"🕒 Время: {now().strftime('%Y-%m-%d %H:%M')} ({TZ_NAME})\n"
-        txt += f"💧 Вода: {w['amount']}/{w['target']} мл\n"
-        txt += f"🏃 Тренировок: {len(runs)}\n"
-        txt += f"📊 {b['method']}\n"
+        txt += "🕒 Время: " + now().strftime("%Y-%m-%d %H:%M") + " (" + TZ_NAME + ")\n"
+        txt += "💧 Вода: " + str(w["amount"]) + "/" + str(w["target"]) + " мл\n"
+        txt += "🏃 Тренировок в истории: " + str(len(runs)) + "\n"
+        txt += "📊 Метод расчёта: " + b["method"] + "\n"
         if b.get("easy"):
-            txt += f"⚡ Лёгкий: {sec_to_pace(b['easy'])} /км\n"
+            txt += "⚡ Лёгкий: " + sec_to_pace(b["easy"]) + " /км\n"
         if b.get("tempo"):
-            txt += f"⚡ Темповый: {sec_to_pace(b['tempo'])} /км\n"
+            txt += "⚡ Темповый: " + sec_to_pace(b["tempo"]) + " /км\n"
         if b.get("interval"):
-            txt += f"⚡ Интервалы: {sec_to_pace(b['interval'])} /км\n"
+            txt += "⚡ Интервалы: " + sec_to_pace(b["interval"]) + " /км\n"
         if b.get("hr_max"):
-            txt += f"❤️ Макс. пульс: {b['hr_max']}\n"
+            txt += "❤️ Макс. пульс: " + str(b["hr_max"]) + "\n"
         if user.get("race_date"):
-            txt += f"🏁 Соревнование: {user['race_date']}\n"
-        txt += f"💾 Хранилище: {'GitHub Gist' if use_gist() else 'локальный файл'}\n"
+            txt += "🏁 Соревнование: " + user["race_date"] + "\n"
+        txt += "💾 Хранилище: " + ("GitHub Gist" if use_gist() else "локальный файл") + "\n"
         send_telegram(txt, chat_id)
     elif text in ("/help", "/start"):
         if text == "/start" and not user.get("onboarding_done"):
