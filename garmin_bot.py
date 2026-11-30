@@ -2197,38 +2197,42 @@ def handle_update(update):
 
 
 def telegram_listener():
-    print("Слушатель Telegram запущен")
+    print("=== СЛУШАТЕЛЬ ЗАПУЩЕН ===")
     url = "https://api.telegram.org/bot" + TELEGRAM_BOT_TOKEN + "/getUpdates"
     offset = int(STATE.get("tg_offset") or 0)
+    print("Начальный offset:", offset)
 
     try:
-        probe = requests.get(url, params={"timeout": 0}, timeout=30).json().get("result", [])
-        if probe:
-            max_id = probe[-1]["update_id"]
+        print("Делаю пробный getUpdates...")
+        probe = requests.get(url, params={"timeout": 0}, timeout=30).json()
+        print("Ответ getUpdates:", probe.get("ok"), "result count:", len(probe.get("result", [])))
+        results = probe.get("result", [])
+        if results:
+            max_id = results[-1]["update_id"]
             if offset == 0:
                 offset = max_id + 1
                 print("Пропускаю старые апдейты, offset =", offset)
             elif offset > max_id + 1:
-                print("Offset устарел (сменён бот), корректирую:", offset, "->", max_id + 1)
+                print("Offset устарел, корректирую:", offset, "->", max_id + 1)
                 offset = max_id + 1
             STATE["tg_offset"] = offset
             save_state()
-        elif offset > 0:
-            print("Очередь пуста, offset в норме:", offset)
         else:
-            print("Очередь пуста, offset = 0")
+            print("Очередь пуста, текущий offset:", offset)
     except Exception as e:
-        print("Пробный getUpdates:", e)
+        print("Пробный getUpdates ошибка:", e)
 
+    print("=== ВХОЖУ В ОСНОВНОЙ ЦИКЛ ===")
     iteration = 0
     while True:
         iteration += 1
-        if iteration % 10 == 0:
-            print("Цикл работает, итерация:", iteration, "offset:", offset)
+        print("Итерация", iteration, "offset:", offset)
         try:
+            print("Запрос к Telegram...")
             data = requests.get(url, params={"offset": offset, "timeout": 30}, timeout=45).json()
+            print("Ответ:", data.get("ok"), "result count:", len(data.get("result", [])))
             if not data.get("ok"):
-                print("getUpdates:", str(data)[:200])
+                print("getUpdates ошибка:", str(data)[:200])
                 time.sleep(5)
                 continue
             results = data.get("result", [])
@@ -2239,12 +2243,12 @@ def telegram_listener():
                 try:
                     handle_update(up)
                 except Exception as e:
-                    print("Обработка апдейта:", e)
+                    print("Обработка апдейта ошибка:", e)
             if results:
                 STATE["tg_offset"] = offset
                 save_state()
         except Exception as e:
-            print("Слушатель:", e)
+            print("Слушатель ошибка:", e)
             time.sleep(5)
 
 
