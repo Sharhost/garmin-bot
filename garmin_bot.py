@@ -40,18 +40,20 @@ DAY_FULL = {"ПН": "понедельник", "ВТ": "вторник", "СР": 
             "ПТ": "пятница", "СБ": "суббота", "ВС": "воскресенье"}
 
 WORKOUT_TYPES = {
-    "Отдых": {"emoji": "🛌", "pace_key": None},
-    "Восстановительный": {"emoji": "🟦", "pace_key": "recovery"},
-    "Бег легко": {"emoji": "🟢", "pace_key": "easy"},
-    "Длительный": {"emoji": "🏃", "pace_key": "long"},
-    "Темповый": {"emoji": "🟠", "pace_key": "tempo"},
-    "Интервалы": {"emoji": "🔴", "pace_key": "interval"},
-    "Горки": {"emoji": "🏔", "pace_key": "hill"},
-    "Силовая": {"emoji": "💪", "pace_key": None},
-    "Кардио": {"emoji": "🚴", "pace_key": None},
+    "Отдых": {"emoji": "🛌", "pace_key": None, "hr_key": None},
+    "Восстановительный": {"emoji": "🟦", "pace_key": "recovery", "hr_key": "recovery"},
+    "Бег легко": {"emoji": "🟢", "pace_key": "easy", "hr_key": "easy"},
+    "Длительный": {"emoji": "🏃", "pace_key": "long", "hr_key": "long"},
+    "Темповый": {"emoji": "🟠", "pace_key": "tempo", "hr_key": "tempo"},
+    "Интервалы": {"emoji": "🔴", "pace_key": "interval", "hr_key": "interval"},
+    "Горки": {"emoji": "🏔", "pace_key": "hill", "hr_key": "hill"},
+    "Ходьба": {"emoji": "🚶", "pace_key": None, "hr_key": "walk"},
+    "Силовая": {"emoji": "💪", "pace_key": None, "hr_key": None},
+    "Кардио": {"emoji": "🚴", "pace_key": None, "hr_key": "cardio"},
 }
 
 QUALITY_TYPES = ["Интервалы", "Темповый", "Горки"]
+RUN_TYPES = ["Бег легко", "Восстановительный", "Длительный", "Темповый", "Интервалы", "Горки"]
 
 SBU_EXERCISES = [
     "захлёсты голени", "высокое бедро", "олений бег", "прыжки на одной ноге",
@@ -66,11 +68,11 @@ SYNONYMS = {
     "Темповый": ["темповая", "темп", "порог", "threshold", "темповый"],
     "Интервалы": ["интервалы", "повторки", "intervals", "интервальная"],
     "Горки": ["горки", "в гору", "hill", "горная"],
+    "Ходьба": ["ходьба", "прогулка", "walk", "погулять", "шагом"],
     "Силовая": ["силовая", "качалка", "офп", "strength"],
-    "Кардио": ["кардио", "bodyweight", "аэробная"],
+    "Кардио": ["кардио", "аэробная"],
 }
 
-# База сравнений калорий: (название, ккал за единицу, эмодзи)
 CALORIE_COMPARISONS = [
     ("Бургер (большой)", 600, "🍔"),
     ("Кусок пиццы «Маргарита»", 280, "🍕"),
@@ -90,61 +92,111 @@ CALORIE_COMPARISONS = [
     ("Эклер", 220, "🥖"),
 ]
 
+# Силовые: upper = понедельник (верх), core = четверг (кор).
+# Варианты чередуются по неделям.
 STRENGTH_PROGRAMS = {
-    "dumbbells": [
-        {
-            "name": "Жим + Тяга",
-            "exercises": [
-                ("Жим гантелей лёжа", "3×10", "Локти под 45°, не разводите в стороны. Опускайте до касания грудью."),
-                ("Тяга гантели в наклоне", "3×10 на руку", "Спина прямая, тяните к поясу, сводите лопатки."),
-                ("Жим гантелей сидя", "3×10", "Не прогибайте поясницу, жмите вверх."),
-                ("Сгибание на бицепс", "3×12", "Локти прижаты к телу, не раскачивайтесь."),
-                ("Французский жим", "3×12", "Локти смотрят в потолок, опускайте гантель за голову."),
-                ("Планка", "3×45 сек", "Тело как струна, не прогибайте поясницу."),
-                ("Супермен", "3×12", "Поднимайте руки и ноги одновременно, держите 2 сек."),
-            ]
-        },
-        {
-            "name": "Плечи + Спина",
-            "exercises": [
-                ("Махи гантелями в стороны", "3×12", "Локти чуть согнуты, поднимайте до параллели."),
-                ("Тяга двух гантелей в наклоне", "3×10", "Спина параллельна полу, тяните к поясу."),
-                ("Жим гантелей стоя", "3×10", "Не прогибайте поясницу, жмите вверх."),
-                ("Подъём гантелей на бицепс сидя", "3×12", "Спина прямая, не раскачивайтесь."),
-                ("Разгибание на трицепс из-за головы", "3×12", "Локти смотрят в потолок."),
-                ("Боковая планка", "3×30 сек на сторону", "Тело в линию, не провисайте."),
-                ("Велосипед", "3×20", "Локоть к противоположному колену."),
-            ]
-        },
-    ],
-    "bands": [
-        {
-            "name": "Резинки база",
-            "exercises": [
+    "dumbbells": {
+        "upper": [
+            {"name": "Верх A", "exercises": [
+                ("Жим гантелей лёжа", "3×10", "Локти под 45°, опускай до касания грудью."),
+                ("Тяга гантели в наклоне", "3×10 на руку", "Спина прямая, тяни к поясу, своди лопатки."),
+                ("Жим гантелей сидя", "3×10", "Не прогибай поясницу, жми вверх."),
+                ("Сгибание на бицепс", "3×12", "Локти прижаты, не раскачивайся."),
+                ("Французский жим", "3×12", "Локти смотрят в потолок, гантель за голову."),
+            ]},
+            {"name": "Верх B", "exercises": [
+                ("Махи гантелями в стороны", "3×12", "Локти чуть согнуты, поднимай до параллели."),
+                ("Тяга двух гантелей в наклоне", "3×10", "Спина параллельна полу, тяни к поясу."),
+                ("Жим гантелей стоя", "3×10", "Пресс напряжён, не отклоняйся назад."),
+                ("Подъём на бицепс сидя", "3×12", "Спина прямая, работай только руками."),
+                ("Разгибание на трицепс из-за головы", "3×12", "Локти неподвижны, разгибай до конца."),
+            ]},
+        ],
+        "core": [
+            {"name": "Кор A", "exercises": [
+                ("Планка на локтях", "3×45 сек", "Тело как струна, не прогибай поясницу."),
+                ("Супермен", "3×12", "Поднимай руки и ноги, держи 2 сек в верхней точке."),
+                ("Скручивания с гантелью на груди", "3×15", "Не тяни шею, работай прессом."),
+                ("Боковая планка", "3×30 сек на сторону", "Таз не провисает, тело в линию."),
+                ("Велосипед", "3×20", "Локоть к противоположному колену, поясница прижата."),
+            ]},
+            {"name": "Кор B", "exercises": [
+                ("Ягодичный мост с гантелью", "3×12", "Сжимай ягодицы в верхней точке, держи 1 сек."),
+                ("Планка с подъёмом руки", "3×10 на сторону", "Таз неподвижен, не раскачивайся."),
+                ("Мёртвый жук с гантелью", "3×12", "Поясница прижата к полу, двигайся медленно."),
+                ("Боковые скручивания", "3×15 на сторону", "Работай косыми мышцами, без рывков."),
+                ("Птица-собака", "3×10 на сторону", "Держи равновесие, спина ровная."),
+            ]},
+        ],
+    },
+    "bands": {
+        "upper": [
+            {"name": "Верх A", "exercises": [
                 ("Отжимания", "3×12", "Локти под 45°, тело как струна."),
-                ("Тяга резинки к поясу", "3×15", "Сводим лопатки, не горбимся."),
-                ("Жим резинки стоя", "3×12", "Нога на резинке, жмите вверх."),
-                ("Сгибание резинки на бицепс", "3×12", "Локти прижаты."),
-                ("Разгибание резинки на трицепс", "3×12", "Рука фиксирована, разгибайте."),
-                ("Планка", "3×45 сек", "Тело как струна."),
-                ("Ягодичный мост", "3×15", "Сжимайте ягодицы в верхней точке."),
-            ]
-        },
-    ],
-    "bodyweight": [
-        {
-            "name": "Без инвентаря",
-            "exercises": [
+                ("Тяга резинки к поясу", "3×15", "Своди лопатки, не горбись."),
+                ("Жим резинки стоя", "3×12", "Нога на резинке, жми вверх без рывков."),
+                ("Сгибание резинки на бицепс", "3×12", "Локти прижаты к телу."),
+                ("Разгибание резинки на трицепс", "3×12", "Плечо неподвижно, разгибай до конца."),
+            ]},
+            {"name": "Верх B", "exercises": [
+                ("Отжимания узким хватом", "3×10", "Руки под грудью, акцент на трицепс."),
+                ("Тяга резинки одной рукой", "3×12 на руку", "Корпус неподвижен, тяни локтем."),
+                ("Махи резинкой в стороны", "3×12", "Поднимай до параллели, без рывков."),
+                ("Разгибание резинки из-за головы", "3×12", "Локти смотрят в потолок."),
+                ("Жим резинки от груди", "3×12", "Своди лопатки в конце движения."),
+            ]},
+        ],
+        "core": [
+            {"name": "Кор A", "exercises": [
+                ("Планка на локтях", "3×45 сек", "Тело как струна, не прогибай поясницу."),
+                ("Боковая планка", "3×30 сек на сторону", "Тело в линию, таз не провисает."),
+                ("Велосипед", "3×20", "Локоть к противоположному колену."),
+                ("Скручивания", "3×15", "Не тяни шею руками."),
+                ("Ягодичный мост", "3×15", "Сжимай ягодицы в верхней точке."),
+            ]},
+            {"name": "Кор B", "exercises": [
+                ("Планка с подъёмом руки", "3×10 на сторону", "Таз неподвижен."),
+                ("Супермен", "3×12", "Держи 2 сек в верхней точке."),
+                ("Мёртвый жук", "3×12", "Поясница прижата, двигайся медленно."),
+                ("Боковые скручивания", "3×15 на сторону", "Без рывков, работай косыми."),
+                ("Ягодичный мост на одной ноге", "3×10 на ногу", "Таз не перекашивается."),
+            ]},
+        ],
+    },
+    "bodyweight": {
+        "upper": [
+            {"name": "Верх A", "exercises": [
                 ("Отжимания классические", "3×12", "Локти под 45°, тело как струна."),
                 ("Отжимания узким хватом", "3×10", "Руки под грудью, акцент на трицепс."),
-                ("Супермен", "3×12", "Поднимайте руки и ноги, держите 2 сек."),
-                ("Планка с подъёмом руки", "3×10 на сторону", "Не раскачивайте таз."),
-                ("Скручивания", "3×20", "Не тяните шею руками."),
-                ("Боковая планка", "3×30 сек на сторону", "Тело в линию."),
+                ("Супермен", "3×12", "Поднимай руки и ноги, держи 2 сек."),
+                ("Планка с подъёмом руки", "3×10 на сторону", "Не раскачивай таз."),
+                ("Обратные отжимания от стула", "3×10", "Локти назад, не разводи в стороны."),
+            ]},
+            {"name": "Верх B", "exercises": [
+                ("Отжимания широким хватом", "3×10", "Грудь почти касается пола."),
+                ("Отжимания домиком", "3×8", "Таз высоко, голова опускается между рук."),
+                ("Обратные отжимания от стула", "3×12", "Опускайся медленно, 3 сек вниз."),
+                ("Планка-переходы", "3×10", "С локтей на ладони, таз неподвижен."),
+                ("Супермен с задержкой", "3×10", "Держи 3 сек в верхней точке."),
+            ]},
+        ],
+        "core": [
+            {"name": "Кор A", "exercises": [
+                ("Скручивания", "3×20", "Не тяни шею руками."),
                 ("Велосипед", "3×20", "Локоть к противоположному колену."),
-            ]
-        },
-    ],
+                ("Планка на локтях", "3×45 сек", "Тело как струна."),
+                ("Боковая планка", "3×30 сек на сторону", "Тело в линию."),
+                ("Ягодичный мост", "3×15", "Сжимай ягодицы в верхней точке."),
+            ]},
+            {"name": "Кор B", "exercises": [
+                ("Мёртвый жук", "3×12", "Поясница прижата к полу."),
+                ("Птица-собака", "3×10 на сторону", "Держи равновесие, спина ровная."),
+                ("Планка с подъёмом ноги", "3×10 на ногу", "Таз не перекашивается."),
+                ("Боковые скручивания", "3×15 на сторону", "Работай косыми мышцами."),
+                ("Ягодичный мост на одной ноге", "3×10 на ногу", "Держи таз ровно."),
+            ]},
+        ],
+    },
 }
 
 DEFAULT_WEEK_STRUCTURE = [
@@ -324,22 +376,16 @@ def edit_telegram(chat_id, message_id, text):
 
 
 MENU = [
-    ("start", "Запуск и онбординг"),
-    ("help", "Все команды"),
-    ("week", "План на неделю"),
+    ("start", "Запуск"),
     ("tomorrow", "Что завтра"),
-    ("newweek", "Пересобрать неделю"),
-    ("water", "Вода сегодня"),
-    ("set_goal", "Задать цель"),
     ("my_goal", "Моя цель"),
+    ("water", "Количество воды"),
+    ("week", "План на неделю"),
+    ("newweek", "Пересобрать неделю"),
     ("set_structure", "Задать структуру недели"),
-    ("set_inventory", "Обновить инвентарь"),
-    ("set_garmin_email", "Настроить Garmin email"),
-    ("set_garmin_password", "Настроить Garmin пароль"),
     ("garmin_status", "Статус Garmin"),
-    ("import_history", "Импорт 30 тренировок"),
-    ("race", "Режим соревнований"),
     ("status", "Диагностика"),
+    ("help", "Все команды"),
 ]
 
 
@@ -400,7 +446,7 @@ def clean_text(t):
     return t.strip()
 
 
-# ===================== РАСЧЁТ ТЕМПОВ (РЕГРЕССИЯ) =====================
+# ===================== РАСЧЁТ ТЕМПОВ И ПУЛЬСА =====================
 def linear_regression(xs, ys):
     n = len(xs)
     if n < 3:
@@ -419,6 +465,34 @@ def linear_regression(xs, ys):
     return slope, intercept, r2
 
 
+def build_hr_zones(hr_max, hr_rest, median_hr):
+    if hr_max and hr_rest and hr_max > hr_rest:
+        def k(f):
+            return int(round((hr_rest + f * (hr_max - hr_rest)) / 5.0) * 5)
+        return {
+            "recovery": (k(0.55), k(0.65)),
+            "easy": (k(0.65), k(0.75)),
+            "long": (k(0.65), k(0.72)),
+            "tempo": (k(0.85), k(0.90)),
+            "interval": (k(0.92), k(0.95)),
+            "hill": (k(0.90), k(0.95)),
+            "cardio": (k(0.60), k(0.70)),
+            "walk": (k(0.50), k(0.62)),
+        }
+    if median_hr:
+        return {
+            "recovery": (median_hr - 15, median_hr - 5),
+            "easy": (median_hr - 5, median_hr + 10),
+            "long": (median_hr - 5, median_hr + 5),
+            "tempo": (median_hr + 20, median_hr + 30),
+            "interval": (median_hr + 30, median_hr + 40),
+            "hill": (median_hr + 25, median_hr + 35),
+            "cardio": (median_hr - 10, median_hr + 5),
+            "walk": (median_hr - 25, median_hr - 10),
+        }
+    return {}
+
+
 def get_baselines(user):
     runs = user.get("runs") or []
     data = [(r["hr"], r["pace_sec"]) for r in runs
@@ -435,9 +509,13 @@ def get_baselines(user):
     if hist:
         hr_rest = int(hist[-1].get("v") or 0)
 
+    all_hrs = [r["hr"] for r in runs if isinstance(r.get("hr"), (int, float)) and r["hr"] > 60]
+    median_hr = sorted(all_hrs)[len(all_hrs) // 2] if all_hrs else 0
+
     result = {"easy": 0, "tempo": 0, "interval": 0, "long": 0, "hill": 0, "recovery": 0,
               "hr_max": hr_max, "hr_rest": hr_rest, "count": len(runs),
-              "method": "нет данных", "r2": 0, "hr_zones": {}}
+              "method": "нет данных", "r2": 0,
+              "hr_zones": build_hr_zones(hr_max, hr_rest, median_hr)}
 
     if len(data) < 3:
         result["method"] = "мало данных (" + str(len(data)) + " точек)"
@@ -469,46 +547,24 @@ def get_baselines(user):
     def pace_at_hr(hr):
         return int(round(slope * hr + intercept))
 
-    if hr_max and hr_rest and hr_max > hr_rest:
-        def k(f):
-            return int(round((hr_rest + f * (hr_max - hr_rest)) / 5.0) * 5)
-        hr_zones = {
-            "recovery": (k(0.55), k(0.65)),
-            "easy": (k(0.65), k(0.75)),
-            "long": (k(0.65), k(0.72)),
-            "tempo": (k(0.85), k(0.90)),
-            "interval": (k(0.92), k(0.95)),
-            "hill": (k(0.90), k(0.95)),
-        }
-    else:
-        median_hr = sorted(hr_values)[len(hr_values) // 2]
-        hr_zones = {
-            "recovery": (median_hr - 15, median_hr - 5),
-            "easy": (median_hr - 5, median_hr + 10),
-            "long": (median_hr - 5, median_hr + 5),
-            "tempo": (median_hr + 20, median_hr + 30),
-            "interval": (median_hr + 30, median_hr + 40),
-            "hill": (median_hr + 25, median_hr + 35),
-        }
-
+    hr_zones = result["hr_zones"]
     result.update({
-        "easy": pace_at_hr((hr_zones["easy"][0] + hr_zones["easy"][1]) // 2),
-        "tempo": pace_at_hr((hr_zones["tempo"][0] + hr_zones["tempo"][1]) // 2),
-        "interval": pace_at_hr((hr_zones["interval"][0] + hr_zones["interval"][1]) // 2),
-        "long": pace_at_hr((hr_zones["long"][0] + hr_zones["long"][1]) // 2),
-        "hill": pace_at_hr((hr_zones["hill"][0] + hr_zones["hill"][1]) // 2),
-        "recovery": pace_at_hr((hr_zones["recovery"][0] + hr_zones["recovery"][1]) // 2),
+        "easy": pace_at_hr((hr_zones["easy"][0] + hr_zones["easy"][1]) // 2) if "easy" in hr_zones else 0,
+        "tempo": pace_at_hr((hr_zones["tempo"][0] + hr_zones["tempo"][1]) // 2) if "tempo" in hr_zones else 0,
+        "interval": pace_at_hr((hr_zones["interval"][0] + hr_zones["interval"][1]) // 2) if "interval" in hr_zones else 0,
+        "long": pace_at_hr((hr_zones["long"][0] + hr_zones["long"][1]) // 2) if "long" in hr_zones else 0,
+        "hill": pace_at_hr((hr_zones["hill"][0] + hr_zones["hill"][1]) // 2) if "hill" in hr_zones else 0,
+        "recovery": pace_at_hr((hr_zones["recovery"][0] + hr_zones["recovery"][1]) // 2) if "recovery" in hr_zones else 0,
         "method": "регрессия (R²=" + f"{r2:.2f}" + ")", "r2": r2,
-        "hr_zones": hr_zones,
     })
 
-    if result["tempo"] < result["interval"]:
+    if result["tempo"] and result["interval"] and result["tempo"] < result["interval"]:
         result["tempo"] = result["interval"]
-    if result["easy"] < result["tempo"]:
+    if result["easy"] and result["tempo"] and result["easy"] < result["tempo"]:
         result["easy"] = result["tempo"] + 10
-    if result["long"] < result["easy"]:
+    if result["long"] and result["easy"] and result["long"] < result["easy"]:
         result["long"] = result["easy"] + 10
-    if result["recovery"] < result["easy"]:
+    if result["recovery"] and result["easy"] and result["recovery"] < result["easy"]:
         result["recovery"] = result["easy"] + 20
 
     return result
@@ -523,7 +579,7 @@ def get_pace_for_type(b, wtype):
 
 def get_hr_for_type(b, wtype):
     hr_zones = b.get("hr_zones", {})
-    key = WORKOUT_TYPES.get(wtype, {}).get("pace_key")
+    key = WORKOUT_TYPES.get(wtype, {}).get("hr_key")
     if not key or key not in hr_zones:
         return None
     return hr_zones[key]
@@ -593,27 +649,38 @@ def get_strength_duration(user):
     return 60
 
 
-def get_strength_program(user):
+def get_strength_program(user, slot):
     inventory = user.get("profile", {}).get("inventory", [])
     if "гантели" in inventory:
-        pool = STRENGTH_PROGRAMS.get("dumbbells", [])
+        key = "dumbbells"
     elif "резинки" in inventory:
-        pool = STRENGTH_PROGRAMS.get("bands", [])
+        key = "bands"
     else:
-        pool = STRENGTH_PROGRAMS.get("bodyweight", [])
-    if not pool:
-        pool = STRENGTH_PROGRAMS["bodyweight"]
-    idx = user.get("profile", {}).get("strength_weeks", 0) % len(pool)
-    return pool[idx]
+        key = "bodyweight"
+    group = STRENGTH_PROGRAMS.get(key, STRENGTH_PROGRAMS["bodyweight"])
+    pool = group.get(slot) or group.get("upper")
+    variant = user.get("profile", {}).get("strength_weeks", 0) % len(pool)
+    return pool[variant]
 
 
-def build_strength_details(user):
-    program = get_strength_program(user)
+def build_strength_details(user, slot):
+    program = get_strength_program(user, slot)
     lines = ["💪 Программа: " + program["name"] + ""]
     for name, sets, tips in program["exercises"]:
         lines.append("• " + name + " — " + sets)
         lines.append("  📌 " + tips)
     return "\n".join(lines)
+
+
+def cardio_details(hr_str):
+    if hr_str:
+        pulse = "Держи пульс " + hr_str + " уд/мин."
+    else:
+        pulse = "Держи комфортный темп, при котором можешь говорить."
+    return ("Круговое кардио без инвентаря: 4 круга, в каждом 4 упражнения: "
+            "скакалка или прыжки на месте 60 сек, высокие колени 30 сек, "
+            "захлёсты голени 30 сек, планка-прыжки 12 раз. "
+            "Отдых между кругами 90 сек. " + pulse)
 
 
 def build_week_plan(user):
@@ -626,6 +693,7 @@ def build_week_plan(user):
     user["last_quality"] = quality_type
 
     days = []
+    strength_slot = 0
     for ws in structure:
         wtype = ws["type"]
         if wtype == "QUALITY":
@@ -636,6 +704,8 @@ def build_week_plan(user):
             dur_min = int(median_dur * random.uniform(0.95, 1.10))
         elif wtype == "Силовая":
             dur_min = get_strength_duration(user)
+        elif wtype == "Ходьба":
+            dur_min = random.randint(30, 60)
         else:
             dur_min = random.randint(ws["duration"][0], ws["duration"][1])
 
@@ -658,11 +728,15 @@ def build_week_plan(user):
                 details += "Основная работа: " + str(reps) + "×подъём в гору 60-90 сек (усилие 90-95%), спуск пешком.\n"
             details += generate_cooldown()
         elif wtype in ["Бег легко", "Восстановительный", "Длительный"]:
-            details = "Ровно, разговорный темп. Пульс " + hr_str + "."
+            details = "Ровно, разговорный темп. Пульс " + hr_str + " уд/мин."
+        elif wtype == "Ходьба":
+            details = "Спокойная ходьба на улице или дорожке. Пульс " + hr_str + " уд/мин. Дыши ровно, можешь разговаривать."
         elif wtype == "Силовая":
-            details = build_strength_details(user)
+            slot = "upper" if strength_slot % 2 == 0 else "core"
+            strength_slot += 1
+            details = build_strength_details(user, slot)
         elif wtype == "Кардио":
-            details = "Bodyweight кардио: скакалка/бёрпи/mountain climbers/jumping jacks. Пульс " + hr_str + "."
+            details = cardio_details(hr_str)
         else:
             details = "Отдых."
 
@@ -901,7 +975,7 @@ def process_activity(user, chat_id, activity, client):
     analysis = ask_gigachat(prompt)
     send_telegram(analysis, chat_id)
 
-    if cat == "Бег" and isinstance(hr, (int, float)) and dur_min > 5:
+    if cat in ("Бег", "Ходьба") and isinstance(hr, (int, float)) and dur_min > 5:
         runs = user.get("runs") or []
         entry = {"date": date_str, "dist": dist_km, "dur": dur_min, "hr": hr,
                  "hrmax": hrmax if isinstance(hrmax, (int, float)) else 0,
@@ -959,7 +1033,7 @@ def import_history(user, chat_id, count=30):
             hrmax = act.get("maxHR")
             calories = act.get("calories") or 0
 
-            if cat == "Бег" and isinstance(hr, (int, float)) and dur_min > 5 and dist_km > 0.5:
+            if cat in ("Бег", "Ходьба") and isinstance(hr, (int, float)) and dur_min > 5 and dist_km > 0.3:
                 pace_sec = int(round(dur_min * 60 / dist_km)) if dist_km > 0.05 else 0
                 runs.append({
                     "date": date_str, "dist": dist_km, "dur": dur_min,
@@ -1021,8 +1095,6 @@ def check_race_mode(user):
     days_until = (race_date - now()).days
     if 0 <= days_until <= 10:
         return "taper"
-    elif days_until == 0:
-        return "race"
     elif -7 <= days_until < 0:
         return "recovery"
     return None
@@ -1032,27 +1104,39 @@ def build_taper_week(user):
     dist = (user.get("race_mode") or {}).get("distance", "")
     days = [
         {"day": "ПН", "type": "Отдых", "duration": 0, "hr": "", "pace": "", "details": "Полный отдых."},
-        {"day": "ВТ", "type": "Восстановительный", "duration": 30, "hr": "115-125", "pace": "", "details": "Очень легко + СБУ 5 мин."},
+        {"day": "ВТ", "type": "Восстановительный", "duration": 30, "hr": "", "pace": "", "details": "Очень легко + СБУ 5 мин."},
         {"day": "СР", "type": "Отдых", "duration": 0, "hr": "", "pace": "", "details": "Отдых."},
-        {"day": "ЧТ", "type": "Бег легко", "duration": 25, "hr": "125-135", "pace": "", "details": "20 мин легко + 3×100 м ускорения."},
+        {"day": "ЧТ", "type": "Бег легко", "duration": 25, "hr": "", "pace": "", "details": "20 мин легко + 3×100 м ускорения."},
         {"day": "ПТ", "type": "Отдых", "duration": 0, "hr": "", "pace": "", "details": "Отдых."},
         {"day": "СБ", "type": "Отдых", "duration": 0, "hr": "", "pace": "", "details": "Полный отдых. Можно прогулка."},
         {"day": "ВС", "type": "Длительный", "duration": 0, "hr": "", "pace": "", "details": "🏁 ГОНКА " + dist + "!"},
     ]
-    return {"week": week_key(), "days": days, "focus": "Подводка к соревнованиям"}
+    return fill_plan_hr(user, {"week": week_key(), "days": days, "focus": "Подводка к соревнованиям"})
 
 
 def build_recovery_week(user):
     days = [
         {"day": "ПН", "type": "Отдых", "duration": 0, "hr": "", "pace": "", "details": "Полный отдых."},
-        {"day": "ВТ", "type": "Восстановительный", "duration": 30, "hr": "115-125", "pace": "", "details": "Очень легко."},
+        {"day": "ВТ", "type": "Восстановительный", "duration": 30, "hr": "", "pace": "", "details": "Очень легко."},
         {"day": "СР", "type": "Отдых", "duration": 0, "hr": "", "pace": "", "details": "Отдых или прогулка."},
-        {"day": "ЧТ", "type": "Бег легко", "duration": 35, "hr": "125-135", "pace": "", "details": "Лёгкий бег."},
+        {"day": "ЧТ", "type": "Бег легко", "duration": 35, "hr": "", "pace": "", "details": "Лёгкий бег."},
         {"day": "ПТ", "type": "Силовая", "duration": 30, "hr": "", "pace": "", "details": "Лёгкая силовая верх+кор."},
-        {"day": "СБ", "type": "Кардио", "duration": 30, "hr": "120-130", "pace": "", "details": "Лёгкое кардио."},
-        {"day": "ВС", "type": "Бег легко", "duration": 50, "hr": "130-140", "pace": "", "details": "Лёгкий бег."},
+        {"day": "СБ", "type": "Кардио", "duration": 30, "hr": "", "pace": "", "details": "Лёгкое кардио."},
+        {"day": "ВС", "type": "Бег легко", "duration": 50, "hr": "", "pace": "", "details": "Лёгкий бег."},
     ]
-    return {"week": week_key(), "days": days, "focus": "Восстановление после гонки"}
+    return fill_plan_hr(user, {"week": week_key(), "days": days, "focus": "Восстановление после гонки"})
+
+
+def fill_plan_hr(user, plan):
+    b = get_baselines(user)
+    for d in plan["days"]:
+        hr = get_hr_for_type(b, d["type"])
+        if hr and not d.get("hr"):
+            d["hr"] = str(hr[0]) + "-" + str(hr[1])
+        pace = get_pace_for_type(b, d["type"])
+        if pace and not d.get("pace"):
+            d["pace"] = sec_to_pace(pace)
+    return plan
 
 
 # ===================== ВОДА =====================
@@ -1095,6 +1179,7 @@ def get_weekly_stats(user):
         return None
 
     running_runs = [r for r in week_runs if r.get("type") == "Бег"]
+    walk_runs = [r for r in week_runs if r.get("type") == "Ходьба"]
     avg_pace = 0
     if running_runs:
         paces = [r["pace_sec"] for r in running_runs if r.get("pace_sec")]
@@ -1112,6 +1197,7 @@ def get_weekly_stats(user):
     return {
         "week": week_key(),
         "total_km": round(sum(r.get("dist", 0) for r in week_runs), 1),
+        "walk_km": round(sum(r.get("dist", 0) for r in walk_runs), 1),
         "total_time": sum(r.get("dur", 0) for r in week_runs),
         "total_calories": int(sum(r.get("calories", 0) for r in week_runs)),
         "avg_pace": avg_pace,
@@ -1168,6 +1254,8 @@ def create_weekly_report_image(stats, comparisons, prev=None):
         "Километраж: " + str(stats["total_km"]) + " км",
         "Время: " + dur_text(stats["total_time"]),
     ]
+    if stats.get("walk_km"):
+        lines.append("Ходьба: " + str(stats["walk_km"]) + " км")
     if stats["avg_pace"]:
         lines.append("Средний темп: " + sec_to_pace(stats["avg_pace"]) + " /км")
     if stats["avg_hr"]:
@@ -1212,10 +1300,11 @@ def create_weekly_report_image(stats, comparisons, prev=None):
 
 
 def weekly_report_text(stats, comparisons, prev=None):
-    """Текстовый fallback, если картинка не создалась"""
     report = "📊 ОТЧЁТ ЗА НЕДЕЛЮ " + str(stats["week"]) + "\n\n"
     report += "✅ Тренировок: " + str(stats["total_count"]) + " (беговых: " + str(stats["run_count"]) + ")\n"
     report += "📏 Километраж: " + str(stats["total_km"]) + " км\n"
+    if stats.get("walk_km"):
+        report += "🚶 Ходьба: " + str(stats["walk_km"]) + " км\n"
     report += "⏱ Время: " + dur_text(stats["total_time"]) + "\n"
     if stats["avg_pace"]:
         report += "⚡ Средний темп: " + sec_to_pace(stats["avg_pace"]) + " /км\n"
@@ -1281,6 +1370,7 @@ def generate_monthly_report(user, chat_id):
     user["monthly_report_sent"] = now().strftime("%Y-%m")
 
     total_km = round(sum(r.get("dist", 0) for r in month_runs), 1)
+    walk_km = round(sum(r.get("dist", 0) for r in month_runs if r.get("type") == "Ходьба"), 1)
     total_time = sum(r.get("dur", 0) for r in month_runs)
     total_cal = int(sum(r.get("calories", 0) for r in month_runs))
 
@@ -1305,6 +1395,8 @@ def generate_monthly_report(user, chat_id):
     report = "📊 МЕСЯЧНЫЙ ОТЧЁТ " + now().strftime("%B %Y") + "\n\n"
     report += "🏃 Тренировок: " + str(len(month_runs)) + "\n"
     report += "📏 Километраж: " + str(total_km) + " км\n"
+    if walk_km:
+        report += "🚶 Ходьба: " + str(walk_km) + " км\n"
     report += "⏱ Время: " + dur_text(total_time) + "\n"
     report += "🔥 Калории: " + str(total_cal) + " ккал\n"
     if avg_pace:
@@ -1398,12 +1490,10 @@ def scheduler():
                             save_state()
                             send_telegram("📅 План на неделю готов!\n\n" + render_week(plan), chat_id)
 
-                # Еженедельный отчёт: понедельник 9:00
                 if n.weekday() == 0 and n.hour == 9 and n.minute < 2:
                     if user.get("weekly_report_sent") != week_key():
                         generate_weekly_report(user, chat_id)
 
-                # Месячный отчёт: 1-е число 9:00
                 if n.day == 1 and n.hour == 9 and n.minute < 2:
                     if user.get("monthly_report_sent") != n.strftime("%Y-%m"):
                         generate_monthly_report(user, chat_id)
@@ -1576,10 +1666,74 @@ def handle_onboarding(chat_id, text):
 
 
 # ===================== ЕСТЕСТВЕННЫЙ ЯЗЫК =====================
+def find_day_in_text(text_lower):
+    for day_name, day_full in DAY_FULL.items():
+        if day_name.lower() in text_lower or day_full in text_lower:
+            return day_name
+    return None
+
+
+def set_day_type(user, chat_id, day_name, wtype, note=""):
+    plan = user.get("plan_week") or {}
+    days = plan.get("days") or []
+    if len(days) < 7:
+        send_telegram("Плана на неделю ещё нет. Напиши /newweek.", chat_id)
+        return
+    idx = DAY_NAMES.index(day_name)
+    b = get_baselines(user)
+    hr = get_hr_for_type(b, wtype)
+    pace = get_pace_for_type(b, wtype)
+    old = days[idx]["type"]
+    days[idx] = {
+        "day": day_name,
+        "type": wtype,
+        "duration": days[idx].get("duration", 40) if wtype != "Отдых" else 0,
+        "hr": str(hr[0]) + "-" + str(hr[1]) if hr else "",
+        "pace": sec_to_pace(pace) if pace else "",
+        "details": note or ("Поменяно по запросу.", ),
+    }
+    if isinstance(days[idx]["details"], tuple):
+        days[idx]["details"] = "Поменяно по запросу."
+    if wtype == "Ходьба" and not note:
+        days[idx]["details"] = "Спокойная ходьба на улице или дорожке. Пульс " + (str(hr[0]) + "-" + str(hr[1]) if hr else "90-115") + " уд/мин."
+    user["plan_week"] = plan
+    save_state()
+    send_telegram("✅ " + day_name + ": было " + old + " → стало " + wtype + "\n\n" + render_week(plan), chat_id)
+
+
 def handle_natural_language(user, chat_id, text):
     text_lower = text.lower()
 
-    skip_words = ["пропускаю", "отмена", "не буду", "болею", "отдыхаю", "отменить", "устал"]
+    # Ходьба: замена или постановка в день
+    if "ходьб" in text_lower or "прогулк" in text_lower:
+        day_name = find_day_in_text(text_lower)
+        if day_name:
+            set_day_type(user, chat_id, day_name, "Ходьба")
+            return
+        if "замени" in text_lower or "вместо" in text_lower or "сегодня" in text_lower:
+            set_day_type(user, chat_id, DAY_NAMES[now().weekday()], "Ходьба")
+            return
+
+    # Болезнь / усталость: беговую тренировку сегодня меняем на ходьбу
+    sick_words = ["болею", "заболел", "заболела", "температура", "травма", "плохо себя чувствую"]
+    if any(word in text_lower for word in sick_words):
+        plan = user.get("plan_week") or {}
+        days = plan.get("days") or []
+        if len(days) >= 7:
+            idx = now().weekday()
+            current = days[idx]["type"]
+            if current in RUN_TYPES:
+                set_day_type(user, chat_id, DAY_NAMES[idx], "Ходьба",
+                             note="Болезнь/усталость: бег заменён на спокойную ходьбу. Если нужен полный отдых — напиши 'пропускаю'.")
+                return
+        skip_words = ["пропускаю", "отмена", "не буду", "отдыхаю", "отменить", "устал"]
+        if any(word in text_lower for word in skip_words):
+            pass
+        send_telegram("🤒 Понял, болеешь. Сегодняшний бег заменю на спокойную ходьбу, "
+                      "если хочешь полный отдых — напиши 'пропускаю'. Выздоравливай!", chat_id)
+        return
+
+    skip_words = ["пропускаю", "отмена", "не буду", "отдыхаю", "отменить", "устал"]
     if any(word in text_lower for word in skip_words):
         plan = user.get("plan_week") or {}
         days = plan.get("days") or []
@@ -1612,7 +1766,7 @@ def handle_natural_language(user, chat_id, text):
         return
 
     add_words = ["добавь", "добавить", "хочу"]
-    workout_words = ["легкий бег", "лёгкий бег", "кардио", "силовую", "силовая"]
+    workout_words = ["легкий бег", "лёгкий бег", "кардио", "силовую", "силовая", "ходьбу", "ходьба"]
     if any(word in text_lower for word in add_words) and any(w in text_lower for w in workout_words):
         plan = user.get("plan_week") or {}
         days = plan.get("days") or []
@@ -1630,6 +1784,8 @@ def handle_natural_language(user, chat_id, text):
             wtype = "Кардио"
         elif "силов" in text_lower:
             wtype = "Силовая"
+        elif "ходьб" in text_lower:
+            wtype = "Ходьба"
         else:
             wtype = "Бег легко"
         b = get_baselines(user)
@@ -1661,7 +1817,6 @@ def handle_natural_language(user, chat_id, text):
                           "\n\nБуду использовать её при генерации планов.", chat_id)
         return
 
-    # Обычный вопрос тренеру
     prompt = ("Вопрос спортсмена: " + text + "\n"
               "Его цель: " + (user.get("profile", {}).get("goal") or "не задана") + "\n"
               "Восстановление: " + recovery_text(user) + "\n"
@@ -1703,22 +1858,15 @@ def recent_summary(user):
 
 
 # ===================== КОМАНДЫ =====================
-HELP = ("🤖 ПЕРСОНАЛЬНЫЙ ИИ-ТРЕНЕР\n\n"
-        "🏃 Анализирует тренировки из Garmin\n"
-        "📊 Считает темпы и пульс по твоим данным (регрессия)\n"
-        "📅 Строит планы по твоей структуре недели\n"
-        "🔄 Чередуёт качественную работу (интервалы/темповая/горки)\n"
-        "💧 Напоминает пить воду\n"
-        "🏁 Режим соревнований с подводкой\n"
-        "📊 Отчёты: недельный (ПН 9:00) и месячный (1-е число 9:00)\n\n"
+HELP = ("🤖 ВСЕ КОМАНДЫ\n\n"
         "📅 /week — план на неделю\n"
+        "🔄 /newweek — пересобрать неделю\n"
         "🌙 /tomorrow — что завтра\n"
-        "🔄 /newweek — пересобрать неделю\n\n"
-        "💧 /water — вода сегодня\n\n"
-        "🎯 /set_goal <текст> — цель\n"
+        "💧 /water — количество воды\n\n"
+        "🎯 /set_goal <текст> — задать цель\n"
         "🎯 /my_goal — моя цель\n\n"
-        "📋 /set_structure <текст> — задать структуру недели\n"
-        "🏋️ /set_inventory <текст> — обновить инвентарь\n"
+        "📋 /set_structure <текст> — структура недели\n"
+        "🏋️ /set_inventory <текст> — обновить инвентарь\n\n"
         "🔐 /set_garmin_email <email> — Garmin email\n"
         "🔐 /set_garmin_password <пароль> — Garmin пароль\n"
         "🔍 /garmin_status — статус Garmin\n\n"
@@ -1726,8 +1874,10 @@ HELP = ("🤖 ПЕРСОНАЛЬНЫЙ ИИ-ТРЕНЕР\n\n"
         "🏁 /race <дата> <дистанция> — режим соревнований\n\n"
         "🩺 /health — восстановление\n"
         "🔍 /check — проверить Garmin\n"
-        "⚙️ /status — диагностика\n\n"
-        "Можно писать текстом: 'пропускаю', 'перенеси длительную на субботу', 'добавь кардио'")
+        "⚙️ /status — диагностика\n"
+        "🔄 /reset — начать знакомство заново\n\n"
+        "Можно писать текстом: 'пропускаю', 'болею', 'ходьба в пятницу', "
+        "'перенеси длительную на субботу', 'добавь кардио'")
 
 
 def handle_update(update):
@@ -1968,15 +2118,14 @@ def handle_update(update):
             txt += "⚡ Интервалы: " + sec_to_pace(b["interval"]) + " /км\n"
         if b.get("hr_max"):
             txt += "❤️ Макс. пульс: " + str(b["hr_max"]) + "\n"
+        if b.get("hr_rest"):
+            txt += "💤 Пульс покоя: " + str(b["hr_rest"]) + "\n"
         if user.get("race_date"):
             txt += "🏁 Соревнование: " + user["race_date"] + "\n"
         txt += "💾 Хранилище: " + ("GitHub Gist" if use_gist() else "локальный файл") + "\n"
         send_telegram(txt, chat_id)
     elif text in ("/help", "/start"):
-        if text == "/start" and not user.get("onboarding_done"):
-            start_onboarding(chat_id)
-        else:
-            send_telegram(HELP, chat_id)
+        send_telegram(HELP, chat_id)
     elif text.startswith("/"):
         send_telegram("Не знаю такую команду. Список: /help", chat_id)
     else:
