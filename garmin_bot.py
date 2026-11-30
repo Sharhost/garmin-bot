@@ -2200,16 +2200,24 @@ def telegram_listener():
     print("Слушатель Telegram запущен")
     url = "https://api.telegram.org/bot" + TELEGRAM_BOT_TOKEN + "/getUpdates"
     offset = int(STATE.get("tg_offset") or 0)
-    if offset == 0:
-        try:
-            ups = requests.get(url, params={"timeout": 0}, timeout=30).json().get("result", [])
-            if ups:
-                offset = ups[-1]["update_id"] + 1
-                STATE["tg_offset"] = offset
-                save_state()
+
+    try:
+        probe = requests.get(url, params={"timeout": 0}, timeout=30).json().get("result", [])
+        if probe:
+            max_id = probe[-1]["update_id"]
+            if offset == 0:
+                offset = max_id + 1
                 print("Пропускаю старые апдейты, offset =", offset)
-        except Exception as e:
-            print("Стартовые апдейты:", e)
+            elif offset > max_id + 1:
+                print("Offset устарел (сменён бот), корректирую:", offset, "->", max_id + 1)
+                offset = max_id + 1
+            STATE["tg_offset"] = offset
+            save_state()
+        elif offset > 0:
+            print("Очередь пуста, offset в норме:", offset)
+    except Exception as e:
+        print("Пробный getUpdates:", e)
+
     while True:
         try:
             data = requests.get(url, params={"offset": offset, "timeout": 30}, timeout=45).json()
