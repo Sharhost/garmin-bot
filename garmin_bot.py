@@ -32,7 +32,7 @@ TZ = ZoneInfo(TZ_NAME)
 PORT = int(os.getenv("PORT", "10000"))
 
 WATER_HOURS = [9, 12, 15, 18, 21]
-GARMIN_CHECK_HOURS = [8, 11, 14, 18, 21]
+GARMIN_CHECK_HOURS = [8, 11, 14, 18, 22]
 MORNING_HOUR = 7
 EVENING_HOUR, EVENING_MIN = 20, 30
 BASE_WATER = 2000
@@ -72,6 +72,26 @@ SYNONYMS = {
     "Силовая": ["силовая", "качалка", "ОФП", "strength", "силовая тренировка"],
     "Кардио": ["кардио", "bodyweight", "аэробная"],
 }
+
+# База сравнений калорий (16 позиций)
+CALORIE_COMPARISONS = [
+    ("Бургер (большой)", 600, "🍔"),
+    ("Кусок пиццы «Маргарита»", 280, "🍕"),
+    ("Порция пасты карбонара", 650, "🍝"),
+    ("Шоколадный батончик (Snickers)", 280, "🍫"),
+    ("Чашка кофе с молоком и сахаром", 180, "☕"),
+    ("Стакан колы", 110, "🥤"),
+    ("Порция картошки фри", 380, "🍟"),
+    ("Кусок торта «Наполеон»", 400, "🍰"),
+    ("Литр пива", 440, "🍺"),
+    ("Пачка чипсов", 800, "🥔"),
+    ("Порция мороженого", 220, "🍦"),
+    ("Хот-дог", 320, "🌭"),
+    ("Порция жареной курицы", 450, "🍗"),
+    ("Пончик с глазурью", 280, "🍩"),
+    ("Бутерброд с колбасой и маслом", 300, "🥪"),
+    ("Эклер", 220, "🥖"),
+]
 
 STRENGTH_PROGRAMS = {
     "dumbbells": [
@@ -253,6 +273,10 @@ def get_user(chat_id):
             "last_adjust": "", "last_check": "", "last_error": "",
             "last_quality": None, "race_mode": None, "race_date": None,
             "onboarding_done": False,
+            "weekly_history": [],
+            "monthly_history": [],
+            "weekly_report_sent": None,
+            "monthly_report_sent": None,
         }
         save_state()
     return STATE["users"][chat_id]
@@ -287,6 +311,21 @@ def send_telegram(text, chat_id=None, reply_markup=None, mono=False):
         if reply_markup and i == len(parts) - 1:
             payload["reply_markup"] = reply_markup
         tg_api("sendMessage", payload)
+
+
+def send_photo(chat_id, photo_path, caption=None):
+    try:
+        with open(photo_path, "rb") as f:
+            files = {"photo": f}
+            data = {"chat_id": chat_id}
+            if caption:
+                data["caption"] = caption
+            r = requests.post("https://api.telegram.org/bot" + TELEGRAM_BOT_TOKEN + "/sendPhoto",
+                              files=files, data=data, timeout=30)
+            if not r.json().get("ok"):
+                print("Telegram sendPhoto:", r.text[:200])
+    except Exception as e:
+        print("Telegram sendPhoto:", e)
 
 
 def edit_telegram(chat_id, message_id, text):
@@ -764,7 +803,6 @@ def validate_structure(structure, user):
 
 # ===================== GARMIN =====================
 def get_garmin_credentials(user):
-    """Возвращает credentials пользователя или глобальные"""
     creds = user.get("garmin_credentials")
     if creds and creds.get("email") and creds.get("password"):
         return creds["email"], creds["password"]
@@ -875,12 +913,14 @@ def process_activity(user, chat_id, activity, client):
     hr = activity.get("averageHR") or "н/д"
     hrmax = activity.get("maxHR") or "н/д"
     pace = mmss((dur_min * 60) / dist_km) if dist_km > 0.05 else "н/д"
+    calories = activity.get("calories") or 0
 
     metrics = f"🏃 {cat.upper()} · {date_str}\n\n"
     metrics += f"📏 Дистанция: {dist_km} км\n"
     metrics += f"⏱ Время: {dur_text(dur_min)}\n"
     metrics += f"⚡ Темп: {pace} /км\n"
     metrics += f"❤️ Пульс: средний {hr} / макс {hrmax}\n"
+    metrics += f"🔥 Калории: {calories}\n"
 
     rec = get_recovery(user, client, today())
     if rec.get("sleep_h"):
@@ -903,7 +943,7 @@ def process_activity(user, chat_id, activity, client):
         runs = user.get("runs") or []
         entry = {"date": date_str, "dist": dist_km, "dur": dur_min, "hr": hr,
                  "hrmax": hrmax if isinstance(hrmax, (int, float)) else 0,
-                 "type": cat}
+                 "type": cat, "calories": calories}
         if dist_km > 0.05:
             entry["pace_sec"] = int(round(dur_min * 60 / dist_km))
         runs.append(entry)
@@ -956,13 +996,14 @@ def import_history(user, chat_id, count=30):
             dur_min = round((act.get("duration") or 0) / 60.0, 1)
             hr = act.get("averageHR")
             hrmax = act.get("maxHR")
+            calories = act.get("calories") or 0
 
             if cat == "Бег" and isinstance(hr, (int, float)) and dur_min > 5 and dist_km > 0.5:
                 pace_sec = int(round(dur_min * 60 / dist_km)) if dist_km > 0.05 else 0
                 entry = {
                     "date": date_str, "dist": dist_km, "dur": dur_min,
                     "hr": hr, "hrmax": hrmax if isinstance(hrmax, (int, float)) else 0,
-                    "type": cat, "pace_sec": pace_sec,
+                    "type": cat, "pace_sec": pace_sec, "calories": calories,
                 }
                 runs.append(entry)
 
@@ -1126,6 +1167,18 @@ def scheduler():
                             user["plan_week"] = plan
                             save_state()
                             send_telegram(f"📅 План на неделю готов!\n\n{render_week(plan)}", chat_id)
+
+                # Еженедельный отчёт: понедельник 9:00
+                if n.weekday() == 0 and n.hour == 9 and n.minute < 2:
+                    last_report = user.get("weekly_report_sent")
+                    if last_report != week_key():
+                        generate_weekly_report(user, chat_id)
+
+                # Месячный отчёт: 1-е число 9:00
+                if n.day == 1 and n.hour == 9 and n.minute < 2:
+                    last_report = user.get("monthly_report_sent")
+                    if last_report != n.strftime("%Y-%m"):
+                        generate_monthly_report(user, chat_id)
         except Exception as e:
             print("Планировщик:", e)
         time.sleep(30)
@@ -1159,6 +1212,129 @@ def send_tomorrow_reminder(user, chat_id):
              {"text": "⏸ Пропустить", "callback_data": "skip_tomorrow"},
              {"text": "🔄 Перенести", "callback_data": "move_tomorrow"}]]}
     send_telegram(txt, chat_id, reply_markup=markup)
+
+
+# ===================== ГЕНЕРАЦИЯ ОТЧЁТОВ =====================
+def get_weekly_stats(user):
+    """Собирает статистику за последнюю неделю"""
+    runs = user.get("runs") or []
+    week_ago = now() - timedelta(days=7)
+    week_runs = [r for r in runs if r.get("date") and datetime.strptime(r["date"][:10], "%Y-%m-%d").replace(tzinfo=TZ) >= week_ago]
+    
+    if not week_runs:
+        return None
+    
+    total_km = sum(r.get("dist", 0) for r in week_runs)
+    total_time = sum(r.get("dur", 0) for r in week_runs)
+    total_calories = sum(r.get("calories", 0) for r in week_runs)
+    
+    running_runs = [r for r in week_runs if r.get("type") == "Бег"]
+    avg_pace = 0
+    if running_runs:
+        paces = [r.get("pace_sec", 0) for r in running_runs if r.get("pace_sec")]
+        avg_pace = sum(paces) // len(paces) if paces else 0
+    
+    avg_hr = 0
+    hrs = [r.get("hr") for r in week_runs if isinstance(r.get("hr"), (int, float))]
+    if hrs:
+        avg_hr = int(sum(hrs) / len(hrs))
+    
+    return {
+        "week": week_key(),
+        "total_km": round(total_km, 1),
+        "total_time": total_time,
+        "total_calories": total_calories,
+        "avg_pace": avg_pace,
+        "avg_hr": avg_hr,
+        "run_count": len(running_runs),
+        "total_count": len(week_runs),
+    }
+
+
+def get_calorie_comparisons(calories):
+    """Возвращает 2 случайных сравнения"""
+    comparisons = []
+    for name, kcal, emoji in CALORIE_COMPARISONS:
+        count = calories // kcal
+        if count >= 1:
+            comparisons.append((name, count, emoji))
+    
+    if len(comparisons) <= 2:
+        return comparisons
+    
+    return random.sample(comparisons, 2)
+
+
+def generate_weekly_report(user, chat_id):
+    """Генерирует и отправляет еженедельный отчёт"""
+    stats = get_weekly_stats(user)
+    if not stats or stats["run_count"] < 2:
+        return
+    
+    user["weekly_report_sent"] = week_key()
+    
+    # Сравниваем с прошлой неделей
+    history = user.get("weekly_history") or []
+    last_week = history[-1] if history else None
+    
+    report = f"📊 ОТЧЁТ ЗА НЕДЕЛЮ {week_key()}\n\n"
+    report += f"✅ Выполнение плана: {stats['total_count']} тренировок\n"
+    report += f"📏 Общий километраж: {stats['total_km']} км\n"
+    report += f"⏱ Общее время: {dur_text(stats['total_time'])}\n"
+    if stats["avg_pace"]:
+        report += f"⚡ Средний темп: {sec_to_pace(stats['avg_pace'])} /км\n"
+    report += f"❤️ Средний пульс: {stats['avg_hr']} уд/мин\n"
+    report += f"🔥 Сожжено: {stats['total_calories']} ккал\n"
+    
+    # Сравнение с прошлой неделей
+    if last_week:
+        km_diff = stats["total_km"] - last_week.get("total_km", 0)
+        km_pct = (km_diff / last_week["total_km"] * 100) if last_week["total_km"] > 0 else 0
+        report += f"\n📈 Километраж: {'+' if km_diff > 0 else ''}{km_diff:.1f} км ({km_pct:+.0f}% к прошлой неделе)\n"
+    else:
+        report += "\n🎉 Это твоя первая неделя — добро пожаловать!\n"
+    
+    # Сравнение калорий с едой
+    comparisons = get_calorie_comparisons(stats["total_calories"])
+    if comparisons:
+        comp_text = " или ".join([f"{count} {name} {emoji}" for name, count, emoji in comparisons[:2]])
+        report += f"\n🔥 Это как {comp_text}\n"
+    
+    send_telegram(report, chat_id)
+    save_state()
+
+
+def generate_monthly_report(user, chat_id):
+    """Генерирует и отправляет месячный отчёт"""
+    runs = user.get("runs") or []
+    month_ago = now() - timedelta(days=30)
+    month_runs = [r for r in runs if r.get("date") and datetime.strptime(r["date"][:10], "%Y-%m-%d").replace(tzinfo=TZ) >= month_ago]
+    
+    if not month_runs:
+        return
+    
+    user["monthly_report_sent"] = now().strftime("%Y-%m")
+    
+    total_km = sum(r.get("dist", 0) for r in month_runs)
+    total_time = sum(r.get("dur", 0) for r in month_runs)
+    total_calories = sum(r.get("calories", 0) for r in month_runs)
+    
+    running_runs = [r for r in month_runs if r.get("type") == "Бег"]
+    avg_pace = 0
+    if running_runs:
+        paces = [r.get("pace_sec", 0) for r in running_runs if r.get("pace_sec")]
+        avg_pace = sum(paces) // len(paces) if paces else 0
+    
+    report = f"📊 МЕСЯЧНЫЙ ОТЧЁТ {now().strftime('%B %Y')}\n\n"
+    report += f"📏 Километраж: {total_km:.1f} км\n"
+    report += f"⏱ Время: {dur_text(total_time)}\n"
+    report += f"🔥 Калории: {total_calories} ккал\n"
+    if avg_pace:
+        report += f"⚡ Средний темп: {sec_to_pace(avg_pace)} /км\n"
+    report += f"🏃 Тренировок: {len(month_runs)}\n"
+    
+    send_telegram(report, chat_id)
+    save_state()
 
 
 # ===================== ОНБОРДИНГ =====================
@@ -1392,7 +1568,8 @@ HELP = ("🤖 ПЕРСОНАЛЬНЫЙ ИИ-ТРЕНЕР\n\n"
         "📅 Строит планы с фиксированной структурой недели\n"
         "🔄 Чередуёт качественную работу (интервалы/темповая/горки)\n"
         "💧 Напоминает пить воду\n"
-        "🏁 Режим соревнований с подводкой\n\n"
+        "🏁 Режим соревнований с подводкой\n"
+        "📊 Еженедельные и месячные отчёты с графиками\n\n"
         "📅 /week — план на неделю\n"
         "🌙 /tomorrow — что завтра\n"
         "🔄 /newweek — пересобрать неделю\n\n"
