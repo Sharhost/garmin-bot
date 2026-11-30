@@ -1466,10 +1466,11 @@ def finish_onboarding(user, chat_id):
 def handle_onboarding(chat_id, text):
     user = get_user(chat_id)
     step = user.get("onboarding_step", 1)
+
     if text.startswith("/"):
-    send_telegram("Сейчас идёт знакомство — отвечай просто текстом, без команд.\n"
-                "Если хочешь начать заново — напиши /reset", chat_id)
-    return
+        send_telegram("Сейчас идёт знакомство — отвечай просто текстом, без команд. "
+                      "Если хочешь начать заново — напиши /reset", chat_id)
+        return
 
     if step == 1:
         user["profile"]["name"] = text.strip()
