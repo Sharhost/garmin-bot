@@ -2215,10 +2215,16 @@ def telegram_listener():
             save_state()
         elif offset > 0:
             print("Очередь пуста, offset в норме:", offset)
+        else:
+            print("Очередь пуста, offset = 0")
     except Exception as e:
         print("Пробный getUpdates:", e)
 
+    iteration = 0
     while True:
+        iteration += 1
+        if iteration % 10 == 0:
+            print("Цикл работает, итерация:", iteration, "offset:", offset)
         try:
             data = requests.get(url, params={"offset": offset, "timeout": 30}, timeout=45).json()
             if not data.get("ok"):
@@ -2226,6 +2232,8 @@ def telegram_listener():
                 time.sleep(5)
                 continue
             results = data.get("result", [])
+            if results:
+                print("Получено сообщений:", len(results))
             for up in results:
                 offset = up["update_id"] + 1
                 try:
