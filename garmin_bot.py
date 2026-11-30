@@ -780,7 +780,7 @@ def build_week_plan(user):
         pace = get_pace_for_type(b, wtype)
         pace_str = sec_to_pace(pace) if pace else ""
 
-                details = ""
+        details = ""
         if wtype in ["Интервалы", "Темповый", "Горки"]:
             details = generate_warmup(b) + "\n"
             if wtype == "Интервалы":
