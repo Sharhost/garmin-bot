@@ -2244,8 +2244,35 @@ def health():
 
 if __name__ == "__main__":
     load_state()
-    set_menu()
-    threading.Thread(target=scheduler, daemon=True).start()
-    threading.Thread(target=telegram_listener, daemon=True).start()
+    print("Состояние загружено, настраиваю меню...")
+    try:
+        set_menu()
+        print("Меню настроено")
+    except Exception as e:
+        print("Ошибка настройки меню:", e)
+    
+    print("Запускаю планировщик...")
+    def safe_scheduler():
+        try:
+            scheduler()
+        except Exception as e:
+            print("Планировщик упал:", e)
+            import traceback
+            traceback.print_exc()
+    
+    def safe_listener():
+        try:
+            telegram_listener()
+        except Exception as e:
+            print("Слушатель упал:", e)
+            import traceback
+            traceback.print_exc()
+    
+    threading.Thread(target=safe_scheduler, daemon=True).start()
+    print("Планировщик запущен (поток)")
+    
+    threading.Thread(target=safe_listener, daemon=True).start()
+    print("Слушатель запущен (поток)")
+    
     print("Веб-сервер на порту", PORT)
     app.run(host="0.0.0.0", port=PORT)
