@@ -505,32 +505,44 @@ def linear_regression(xs, ys):
     return slope, intercept, r2
 
 
-def build_hr_zones(hr_max, hr_rest, median_hr):
-    if hr_max and hr_rest and hr_max > hr_rest:
+def build_hr_zones(hr_max, hr_rest, easy_center):
+    zones = {}
+    if easy_center:
+        zones.update({
+            "recovery": (easy_center - 12, easy_center - 4),
+            "easy": (easy_center - 4, easy_center + 6),
+            "long": (easy_center - 4, easy_center + 4),
+            "cardio": (easy_center - 8, easy_center + 2),
+            "walk": (easy_center - 22, easy_center - 10),
+        })
+        if hr_max:
+            zones["tempo"] = (int(hr_max * 0.82), int(hr_max * 0.88))
+            zones["hill"] = (int(hr_max * 0.88), int(hr_max * 0.94))
+            zones["interval"] = (int(hr_max * 0.90), int(hr_max * 0.95))
+        else:
+            zones["tempo"] = (easy_center + 12, easy_center + 20)
+            zones["hill"] = (easy_center + 16, easy_center + 26)
+            zones["interval"] = (easy_center + 20, easy_center + 28)
+    elif hr_max and hr_rest and hr_max > hr_rest:
         def k(f):
             return int(round((hr_rest + f * (hr_max - hr_rest)) / 5.0) * 5)
-        return {
-            "recovery": (k(0.55), k(0.65)),
-            "easy": (k(0.65), k(0.75)),
-            "long": (k(0.65), k(0.72)),
-            "tempo": (k(0.85), k(0.90)),
-            "interval": (k(0.92), k(0.95)),
-            "hill": (k(0.90), k(0.95)),
-            "cardio": (k(0.60), k(0.70)),
-            "walk": (k(0.50), k(0.62)),
+        zones = {
+            "recovery": (k(0.55), k(0.62)),
+            "easy": (k(0.62), k(0.72)),
+            "long": (k(0.62), k(0.70)),
+            "tempo": (k(0.82), k(0.88)),
+            "interval": (k(0.90), k(0.95)),
+            "hill": (k(0.88), k(0.94)),
+            "cardio": (k(0.58), k(0.68)),
+            "walk": (k(0.50), k(0.60)),
         }
-    if median_hr:
-        return {
-            "recovery": (median_hr - 15, median_hr - 5),
-            "easy": (median_hr - 5, median_hr + 10),
-            "long": (median_hr - 5, median_hr + 5),
-            "tempo": (median_hr + 20, median_hr + 30),
-            "interval": (median_hr + 30, median_hr + 40),
-            "hill": (median_hr + 25, median_hr + 35),
-            "cardio": (median_hr - 10, median_hr + 5),
-            "walk": (median_hr - 25, median_hr - 10),
-        }
-    return {}
+    if hr_max and "easy" in zones:
+        cap = int(hr_max * 0.78)
+        if zones["easy"][1] > cap:
+            zones["easy"] = (zones["easy"][0], cap)
+        if zones["long"][1] > cap:
+            zones["long"] = (zones["long"][0], cap)
+    return zones
 
 
 def get_baselines(user):
@@ -549,13 +561,25 @@ def get_baselines(user):
     if hist:
         hr_rest = int(hist[-1].get("v") or 0)
 
-    all_hrs = [r["hr"] for r in runs if isinstance(r.get("hr"), (int, float)) and r["hr"] > 60]
+        all_hrs = [r["hr"] for r in runs if isinstance(r.get("hr"), (int, float)) and r["hr"] > 60]
     median_hr = sorted(all_hrs)[len(all_hrs) // 2] if all_hrs else 0
+
+    easy_center = 0
+    run_paces = [r["pace_sec"] for r in runs if r.get("type") == "Бег" and r.get("pace_sec")]
+    if run_paces:
+        pace_med = sorted(run_paces)[len(run_paces) // 2]
+        slow_hrs = [r["hr"] for r in runs
+                    if r.get("type") == "Бег" and isinstance(r.get("hr"), (int, float))
+                    and r.get("pace_sec") and r["pace_sec"] >= pace_med]
+        if slow_hrs:
+            easy_center = sorted(slow_hrs)[len(slow_hrs) // 2]
+    if not easy_center:
+        easy_center = median_hr
 
     result = {"easy": 0, "tempo": 0, "interval": 0, "long": 0, "hill": 0, "recovery": 0,
               "hr_max": hr_max, "hr_rest": hr_rest, "count": len(runs),
               "method": "нет данных", "r2": 0,
-              "hr_zones": build_hr_zones(hr_max, hr_rest, median_hr)}
+              "hr_zones": build_hr_zones(hr_max, hr_rest, easy_center)}
 
     if len(data) < 3:
         result["method"] = "мало данных (" + str(len(data)) + " точек)"
