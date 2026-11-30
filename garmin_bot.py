@@ -56,7 +56,7 @@ LOCK = threading.Lock()
 DEFAULT_STATE = {
     "processed": [], "runs": [], "rhr_hist": [],
     "water": {"date": "", "amount": 0, "target": BASE_WATER},
-    "profile": {"goal": "", "easy_pace": 0, "hr_max": 0, "hr_rest": 0, "level": "начинающий"},
+    "profile": {"goal": "", "easy_pace": 0, "hr_max": 0, "hr_rest": 0},
     "plan_month": {}, "plan_week": {}, "plan_backup": {}, "recovery": {}, "vars": {},
     "water_sent": [], "garmin_done": [], "morning_done": [], "plan_done": [], "eve_done": [],
     "tg_offset": 0, "garmin_tokens": {},
@@ -197,7 +197,6 @@ MENU = [
     ("help", "Все команды"),
     ("week", "План на неделю подробно"),
     ("month", "План на месяц подробно"),
-    ("view_plan", "Выбрать план: неделя или месяц"),
     ("tomorrow", "Что завтра по плану"),
     ("newweek", "Пересобрать неделю"),
     ("newmonth", "Пересобрать месяц"),
@@ -205,13 +204,6 @@ MENU = [
     ("water", "Вода сегодня"),
     ("set_goal", "Задать цель"),
     ("my_goal", "Моя цель"),
-    ("set_pace", "Лёгкий темп, например 6:30"),
-    ("set_hr", "Максимальный пульс, например 190"),
-    ("set_level", "Уровень: начинающий, средний, продвинутый"),
-    ("health", "Сон, HRV, пульс покоя"),
-    ("feel", "Самочувствие: болезнь, травма"),
-    ("check", "Проверить Garmin сейчас"),
-    ("status", "Диагностика бота"),
 ]
 
 
@@ -636,7 +628,7 @@ def render_month(plan):
 
 
 WEEK_PROMPT = """Составь план тренировок на неделю {week}.
-Уровень спортсмена: {level}. Цель: {goal}.
+Уровень спортсмена: начинающий. Цель: {goal}.
 Фокус месяца: {mfocus}.
 Последние тренировки: {recent}.
 Восстановление: {rec}.
@@ -658,10 +650,10 @@ WEEK_PROMPT = """Составь план тренировок на неделю 
  ],
  "note": "заметка одним предложением"}}
 Ровно 7 дней в порядке ПН..ВС. Типы только: Отдых, Бег легко, Длительный, Темповый, Интервалы, Силовая, Кардио.
-Если ставишь Интервалы или Темповый — это единственная качественная работа недели,(details) с полной структурой."""
+Если ставишь Интервалы или Темповый — это единственная качественная работа недели, (details) с полной структурой."""
 
 MONTH_PROMPT = """Составь план тренировок на месяц {month}.
-Уровень спортсмена: {level}. Цель: {goal}.
+Уровень спортсмена: начинающий. Цель: {goal}.
 Последние тренировки: {recent}.
 Восстановление: {rec}.
 Рабочие темпы и пульс: {baselines}.
@@ -684,7 +676,7 @@ MONTH_PROMPT = """Составь план тренировок на месяц {
 
 def generate_week(reason="плановая неделя", notify=True):
     prof = STATE.get("profile") or {}
-    prompt = WEEK_PROMPT.format(week=week_key(), level=prof.get("level") or "начинающий",
+    prompt = WEEK_PROMPT.format(week=week_key(),
                                 goal=prof.get("goal") or "общая форма",
                                 mfocus=(STATE.get("plan_month") or {}).get("focus") or "не задан",
                                 recent=recent_summary(), rec=recovery_text(),
@@ -710,7 +702,7 @@ def generate_week(reason="плановая неделя", notify=True):
 
 def generate_month(reason="начало месяца", notify=True):
     prof = STATE.get("profile") or {}
-    prompt = MONTH_PROMPT.format(month=now().strftime("%Y-%m"), level=prof.get("level") or "начинающий",
+    prompt = MONTH_PROMPT.format(month=now().strftime("%Y-%m"),
                                  goal=prof.get("goal") or "общая форма",
                                  recent=recent_summary(), rec=recovery_text(),
                                  baselines=baseline_text(), reason=reason, rules=RULES)
@@ -1230,7 +1222,6 @@ def scheduler():
 HELP = ("🤖 КОМАНДЫ\n\n"
         "📅 /week — план на неделю\n"
         "📆 /month — план на месяц\n"
-        "🗂 /view_plan — выбрать план кнопками\n"
         "🌙 /tomorrow — что завтра\n"
         "🔄 /newweek /newmonth — пересобрать\n"
         "↩️ /undo_plan — вернуть прежний план\n\n"
@@ -1238,8 +1229,7 @@ HELP = ("🤖 КОМАНДЫ\n\n"
         "🎯 /set_goal <текст> — цель\n"
         "🎯 /my_goal — моя цель\n"
         "⚡ /set_pace 6:30 — лёгкий темп\n"
-        "❤️ /set_hr 190 — макс. пульс\n"
-        "📊 /set_level начинающий — уровень\n\n"
+        "❤️ /set_hr 190 — макс. пульс\n\n"
         "🩺 /health — восстановление\n"
         "✍️ /feel <текст> — самочувствие\n"
         "🔍 /check — проверить Garmin\n"
@@ -1300,10 +1290,6 @@ def handle_update(update):
             left = max(0, int(w["target"]) - int(w["amount"]))
             edit_telegram(msg["chat"]["id"], msg["message_id"],
                           "✅ Записано " + str(amount) + " мл\nОсталось: " + str(left) + " мл")
-        elif data == "plan_week":
-            send_telegram(render_week(STATE.get("plan_week")))
-        elif data == "plan_month":
-            send_telegram(render_month(STATE.get("plan_month")))
         return
 
     msg = update.get("message") or {}
@@ -1359,14 +1345,6 @@ def handle_update(update):
             send_telegram("\n".join(lines))
         else:
             send_telegram("Напиши так: /set_hr 190 (число от 120 до 230)")
-    elif text.startswith("/set_level"):
-        lv = text[len("/set_level"):].strip().lower()
-        if lv in ("начинающий", "средний", "продвинутый"):
-            STATE["profile"]["level"] = lv
-            save_state()
-            send_telegram("✅ Уровень сохранён: " + lv)
-        else:
-            send_telegram("Напиши так: /set_level начинающий (или средний / продвинутый)")
     elif text == "/water":
         w = get_water()
         left = max(0, int(w["target"]) - int(w["amount"]))
@@ -1376,11 +1354,6 @@ def handle_update(update):
         send_telegram(render_week(STATE.get("plan_week")))
     elif text in ("/month", "/plan"):
         send_telegram(render_month(STATE.get("plan_month")))
-    elif text == "/view_plan":
-        markup = {"inline_keyboard": [[
-            {"text": "📅 На неделю", "callback_data": "plan_week"},
-            {"text": "📆 На месяц", "callback_data": "plan_month"}]]}
-        send_telegram("Какой план показать?", reply_markup=markup)
     elif text == "/tomorrow":
         send_telegram(tomorrow_text())
     elif text == "/newweek":
@@ -1426,7 +1399,6 @@ def handle_update(update):
                       "🔍 Garmin: " + ", ".join(str(h) + ":00" for h in GARMIN_HOURS) + "\n" +
                       "⚡ Лёгкий темп: " + (sec_to_pace(b["easy"]) if b["easy"] else "не задан") + "\n" +
                       "❤️ Макс. пульс: " + (str(b["hr_max"]) if b["hr_max"] else "не задан") + "\n" +
-                      "📊 Уровень: " + str(prof.get("level") or "начинающий") + "\n" +
                       "💾 Хранилище: " + ("GitHub Gist" if use_gist() else "локальный файл") + "\n" +
                       "🔍 Последняя проверка: " + (STATE.get("last_check") or "не было") + "\n" +
                       "⚠️ Ошибка Garmin: " + (STATE.get("last_error") or "нет") + "\n" +
