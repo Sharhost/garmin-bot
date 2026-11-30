@@ -1,3 +1,9 @@
+import matplotlib
+matplotlib.use('Agg')  # Без GUI
+import matplotlib.pyplot as plt
+from matplotlib.font_manager import FontProperties
+from PIL import Image, ImageDraw, ImageFont
+
 import os
 import re
 import json
