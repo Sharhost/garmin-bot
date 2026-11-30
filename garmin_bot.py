@@ -1978,18 +1978,34 @@ def handle_update(update):
 def telegram_listener():
     print("Слушатель Telegram запущен")
     url = "https://api.telegram.org/bot" + TELEGRAM_BOT_TOKEN + "/getUpdates"
+    offset = int(STATE.get("tg_offset") or 0)
+    if offset == 0:
+        try:
+            ups = requests.get(url, params={"timeout": 0}, timeout=30).json().get("result", [])
+            if ups:
+                offset = ups[-1]["update_id"] + 1
+                STATE["tg_offset"] = offset
+                save_state()
+                print("Пропускаю старые апдейты, offset =", offset)
+        except Exception as e:
+            print("Стартовые апдейты:", e)
     while True:
         try:
-            data = requests.get(url, params={"timeout": 30}, timeout=45).json()
+            data = requests.get(url, params={"offset": offset, "timeout": 30}, timeout=45).json()
             if not data.get("ok"):
                 print("getUpdates:", str(data)[:200])
                 time.sleep(5)
                 continue
-            for up in data.get("result", []):
+            results = data.get("result", [])
+            for up in results:
+                offset = up["update_id"] + 1
                 try:
                     handle_update(up)
                 except Exception as e:
                     print("Обработка апдейта:", e)
+            if results:
+                STATE["tg_offset"] = offset
+                save_state()
         except Exception as e:
             print("Слушатель:", e)
             time.sleep(5)
