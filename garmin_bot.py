@@ -2252,6 +2252,7 @@ def telegram_listener():
             time.sleep(5)
 
 
+
 # ===================== FLASK =====================
 app = Flask(__name__)
 
@@ -2260,6 +2261,31 @@ app = Flask(__name__)
 @app.route("/health")
 def health():
     return "OK", 200
+
+
+@app.route("/webhook/<token>", methods=["POST"])
+def webhook(token):
+    from flask import request
+    if token != TELEGRAM_BOT_TOKEN:
+        return "Unauthorized", 401
+    try:
+        update = request.json
+        print("Webhook получил update:", update.get("update_id"))
+        threading.Thread(target=handle_update, args=(update,), daemon=True).start()
+        return "OK", 200
+    except Exception as e:
+        print("Webhook ошибка:", e)
+        return "Error", 500
+
+
+def setup_webhook():
+    url = "https://api.telegram.org/bot" + TELEGRAM_BOT_TOKEN + "/setWebhook"
+    webhook_url = "https://garmin-bot-cd1p.onrender.com/webhook/" + TELEGRAM_BOT_TOKEN
+    try:
+        r = requests.post(url, json={"url": webhook_url, "allowed_updates": ["message", "callback_query"]}, timeout=30)
+        print("Webhook setup:", r.json().get("ok"), r.json().get("description", ""))
+    except Exception as e:
+        print("Webhook setup ошибка:", e)
 
 
 if __name__ == "__main__":
@@ -2283,26 +2309,10 @@ if __name__ == "__main__":
             import traceback
             traceback.print_exc()
     
-    def safe_listener():
-        try:
-            print("Слушатель: вхожу в функцию")
-            telegram_listener()
-        except Exception as e:
-            print("Слушатель упал:", e)
-            import traceback
-            traceback.print_exc()
+    threading.Thread(target=safe_scheduler, daemon=True).start()
+    print("Планировщик запущен")
     
-    scheduler_thread = threading.Thread(target=safe_scheduler, daemon=True)
-    scheduler_thread.start()
-    print("Поток планировщика создан:", scheduler_thread.is_alive())
-    
-    listener_thread = threading.Thread(target=safe_listener, daemon=True)
-    listener_thread.start()
-    print("Поток слушателя создан:", listener_thread.is_alive())
-    
-    time.sleep(2)
-    print("Через 2 секунды — планировщик жив:", scheduler_thread.is_alive())
-    print("Через 2 секунды — слушатель жив:", listener_thread.is_alive())
+    setup_webhook()
     
     print("Веб-сервер на порту", PORT)
     app.run(host="0.0.0.0", port=PORT)
