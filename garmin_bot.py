@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 import requests
 import urllib3
 import garminconnect
-from flask import Flask
+from flask import Flask, request
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -27,6 +27,7 @@ ADMIN_CHAT_ID = str(os.getenv("TELEGRAM_CHAT_ID", ""))
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "")
 GIST_ID = os.getenv("GIST_ID", "")
 TZ_NAME = os.getenv("TZ_NAME", "Europe/Moscow")
+WEBHOOK_BASE = os.getenv("WEBHOOK_BASE", "https://garmin-bot-cd1p.onrender.com")
 TZ = ZoneInfo(TZ_NAME)
 PORT = int(os.getenv("PORT", "10000"))
 
@@ -92,8 +93,6 @@ CALORIE_COMPARISONS = [
     ("Эклер", 220, "🥖"),
 ]
 
-# Силовые: upper = понедельник (верх), core = четверг (кор).
-# Варианты чередуются по неделям.
 STRENGTH_PROGRAMS = {
     "dumbbells": [
         {"name": "Силовая A (верх + кор)", "exercises": [
@@ -229,16 +228,6 @@ CARDIO_PROGRAMS = [
     ]},
 ]
 
-
-def cardio_details(user, hr_str):
-    pool = CARDIO_PROGRAMS
-    idx = user.get("profile", {}).get("strength_weeks", 0) % len(pool)
-    prog = pool[idx]
-    out = [prog["name"] + ":"]
-    for line in prog["lines"]:
-        out.append("📌 " + line)
-    return "\n".join(out)
-            
 DEFAULT_WEEK_STRUCTURE = [
     {"day": "ПН", "type": "Силовая", "duration": (40, 60)},
     {"day": "ВТ", "type": "Восстановительный", "duration": (40, 50)},
@@ -544,6 +533,7 @@ def build_hr_zones(hr_max, hr_rest, easy_center):
             zones["long"] = (zones["long"][0], cap)
     return zones
 
+
 def get_baselines(user):
     runs = user.get("runs") or []
     data = [(r["hr"], r["pace_sec"]) for r in runs
@@ -696,6 +686,7 @@ def generate_warmup(b):
             "📌 " + generate_sbu() + "\n"
             "📌 Ускорения 4×100 м")
 
+
 def generate_cooldown():
     return "📌 Заминка 10 мин: лёгкий бег + растяжка"
 
@@ -740,11 +731,10 @@ def cardio_details(user, hr_str):
     pool = CARDIO_PROGRAMS
     idx = user.get("profile", {}).get("strength_weeks", 0) % len(pool)
     prog = pool[idx]
-    if hr_str:
-        pulse = "Держи пульс " + hr_str + " уд/мин."
-    else:
-        pulse = "Держи комфортный темп, при котором можешь говорить."
-    return prog["name"] + ": " + prog["text"] + " " + pulse
+    out = [prog["name"] + ":"]
+    for line in prog["lines"]:
+        out.append("📌 " + line)
+    return "\n".join(out)
 
 
 def build_week_plan(user):
@@ -815,6 +805,13 @@ def build_week_plan(user):
     return {"week": week_key(), "days": days, "focus": "Неделя с " + quality_type.lower() + " в среду"}
 
 
+def commit_week_plan(user, plan):
+    """Единая точка сохранения плана + рост счётчика недель для ротации программ"""
+    user["plan_week"] = plan
+    user["profile"]["strength_weeks"] = user.get("profile", {}).get("strength_weeks", 0) + 1
+    save_state()
+
+
 def render_week(plan):
     if not plan or not plan.get("days"):
         return "📅 План на неделю ещё не готов. Напиши /newweek"
@@ -841,9 +838,7 @@ def generate_week(user, chat_id):
     if plan is None:
         send_telegram("⚠️ Нужно минимум 3 тренировки для расчёта темпов. Потренируйся ещё или сделай /import_history.", chat_id)
         return {}
-    user["plan_week"] = plan
-    user["profile"]["strength_weeks"] = user.get("profile", {}).get("strength_weeks", 0) + 1
-    save_state()
+    commit_week_plan(user, plan)
     send_telegram(render_week(plan), chat_id)
     return plan
 
@@ -1163,6 +1158,18 @@ def check_race_mode(user):
     return None
 
 
+def fill_plan_hr(user, plan):
+    b = get_baselines(user)
+    for d in plan["days"]:
+        hr = get_hr_for_type(b, d["type"])
+        if hr and not d.get("hr"):
+            d["hr"] = str(hr[0]) + "-" + str(hr[1])
+        pace = get_pace_for_type(b, d["type"])
+        if pace and not d.get("pace"):
+            d["pace"] = sec_to_pace(pace)
+    return plan
+
+
 def build_taper_week(user):
     dist = (user.get("race_mode") or {}).get("distance", "")
     days = [
@@ -1188,18 +1195,6 @@ def build_recovery_week(user):
         {"day": "ВС", "type": "Бег легко", "duration": 50, "hr": "", "pace": "", "details": "Лёгкий бег."},
     ]
     return fill_plan_hr(user, {"week": week_key(), "days": days, "focus": "Восстановление после гонки"})
-
-
-def fill_plan_hr(user, plan):
-    b = get_baselines(user)
-    for d in plan["days"]:
-        hr = get_hr_for_type(b, d["type"])
-        if hr and not d.get("hr"):
-            d["hr"] = str(hr[0]) + "-" + str(hr[1])
-        pace = get_pace_for_type(b, d["type"])
-        if pace and not d.get("pace"):
-            d["pace"] = sec_to_pace(pace)
-    return plan
 
 
 # ===================== ВОДА =====================
@@ -1549,8 +1544,7 @@ def scheduler():
                         else:
                             plan = build_week_plan(user)
                         if plan:
-                            user["plan_week"] = plan
-                            save_state()
+                            commit_week_plan(user, plan)
                             send_telegram("📅 План на неделю готов!\n\n" + render_week(plan), chat_id)
 
                 if n.weekday() == 0 and n.hour == 9 and n.minute < 2:
@@ -1747,18 +1741,17 @@ def set_day_type(user, chat_id, day_name, wtype, note=""):
     hr = get_hr_for_type(b, wtype)
     pace = get_pace_for_type(b, wtype)
     old = days[idx]["type"]
+    details = note or "Поменяно по запросу."
+    if wtype == "Ходьба" and not note:
+        details = "Спокойная ходьба на улице или дорожке. Дыши ровно, можешь разговаривать."
     days[idx] = {
         "day": day_name,
         "type": wtype,
         "duration": days[idx].get("duration", 40) if wtype != "Отдых" else 0,
         "hr": str(hr[0]) + "-" + str(hr[1]) if hr else "",
         "pace": sec_to_pace(pace) if pace else "",
-        "details": note or ("Поменяно по запросу.", ),
+        "details": details,
     }
-    if isinstance(days[idx]["details"], tuple):
-        days[idx]["details"] = "Поменяно по запросу."
-    if wtype == "Ходьба" and not note:
-        days[idx]["details"] = "Спокойная ходьба на улице или дорожке. Дыши ровно, можешь разговаривать."
     user["plan_week"] = plan
     save_state()
     send_telegram("✅ " + day_name + ": было " + old + " → стало " + wtype + "\n\n" + render_week(plan), chat_id)
@@ -1767,7 +1760,6 @@ def set_day_type(user, chat_id, day_name, wtype, note=""):
 def handle_natural_language(user, chat_id, text):
     text_lower = text.lower()
 
-    # Ходьба: замена или постановка в день
     if "ходьб" in text_lower or "прогулк" in text_lower:
         day_name = find_day_in_text(text_lower)
         if day_name:
@@ -1777,7 +1769,6 @@ def handle_natural_language(user, chat_id, text):
             set_day_type(user, chat_id, DAY_NAMES[now().weekday()], "Ходьба")
             return
 
-    # Болезнь / усталость: беговую тренировку сегодня меняем на ходьбу
     sick_words = ["болею", "заболел", "заболела", "температура", "травма", "плохо себя чувствую"]
     if any(word in text_lower for word in sick_words):
         plan = user.get("plan_week") or {}
@@ -1789,9 +1780,6 @@ def handle_natural_language(user, chat_id, text):
                 set_day_type(user, chat_id, DAY_NAMES[idx], "Ходьба",
                              note="Болезнь/усталость: бег заменён на спокойную ходьбу. Если нужен полный отдых — напиши 'пропускаю'.")
                 return
-        skip_words = ["пропускаю", "отмена", "не буду", "отдыхаю", "отменить", "устал"]
-        if any(word in text_lower for word in skip_words):
-            pass
         send_telegram("🤒 Понял, болеешь. Сегодняшний бег заменю на спокойную ходьбу, "
                       "если хочешь полный отдых — напиши 'пропускаю'. Выздоравливай!", chat_id)
         return
@@ -2058,17 +2046,24 @@ def handle_update(update):
         send_tomorrow_reminder(user, chat_id)
     elif text == "/newweek":
         send_telegram("⏳ Пересобираю неделю...", chat_id)
-        race = check_race_mode(user)
-        if race == "taper":
-            plan = build_taper_week(user)
-        elif race == "recovery":
-            plan = build_recovery_week(user)
-        else:
-            plan = build_week_plan(user)
-        if plan:
-            user["plan_week"] = plan
-            save_state()
-            send_telegram(render_week(plan), chat_id)
+        try:
+            race = check_race_mode(user)
+            if race == "taper":
+                plan = build_taper_week(user)
+            elif race == "recovery":
+                plan = build_recovery_week(user)
+            else:
+                plan = build_week_plan(user)
+            if plan:
+                commit_week_plan(user, plan)
+                send_telegram(render_week(plan), chat_id)
+            else:
+                send_telegram("⚠️ Не удалось собрать план: нужно минимум 3 тренировки с пульсом. Сделай /import_history.", chat_id)
+        except Exception as e:
+            print("Ошибка /newweek:", e)
+            import traceback
+            traceback.print_exc()
+            send_telegram("❌ Ошибка при сборке недели: " + str(e)[:200], chat_id)
     elif text.startswith("/set_structure"):
         structure_text = text[len("/set_structure"):].strip()
         if structure_text:
@@ -2195,64 +2190,7 @@ def handle_update(update):
         handle_natural_language(user, chat_id, text)
 
 
-def telegram_listener():
-    print("=== СЛУШАТЕЛЬ ЗАПУЩЕН ===")
-    url = "https://api.telegram.org/bot" + TELEGRAM_BOT_TOKEN + "/getUpdates"
-    offset = int(STATE.get("tg_offset") or 0)
-    print("Начальный offset:", offset)
-
-    try:
-        print("Делаю пробный getUpdates...")
-        probe = requests.get(url, params={"timeout": 0}, timeout=30).json()
-        print("Ответ getUpdates:", probe.get("ok"), "result count:", len(probe.get("result", [])))
-        results = probe.get("result", [])
-        if results:
-            max_id = results[-1]["update_id"]
-            if offset == 0:
-                offset = max_id + 1
-                print("Пропускаю старые апдейты, offset =", offset)
-            elif offset > max_id + 1:
-                print("Offset устарел, корректирую:", offset, "->", max_id + 1)
-                offset = max_id + 1
-            STATE["tg_offset"] = offset
-            save_state()
-        else:
-            print("Очередь пуста, текущий offset:", offset)
-    except Exception as e:
-        print("Пробный getUpdates ошибка:", e)
-
-    print("=== ВХОЖУ В ОСНОВНОЙ ЦИКЛ ===")
-    iteration = 0
-    while True:
-        iteration += 1
-        print("Итерация", iteration, "offset:", offset)
-        try:
-            print("Запрос к Telegram...")
-            data = requests.get(url, params={"offset": offset, "timeout": 30}, timeout=45).json()
-            print("Ответ:", data.get("ok"), "result count:", len(data.get("result", [])))
-            if not data.get("ok"):
-                print("getUpdates ошибка:", str(data)[:200])
-                time.sleep(5)
-                continue
-            results = data.get("result", [])
-            if results:
-                print("Получено сообщений:", len(results))
-            for up in results:
-                offset = up["update_id"] + 1
-                try:
-                    handle_update(up)
-                except Exception as e:
-                    print("Обработка апдейта ошибка:", e)
-            if results:
-                STATE["tg_offset"] = offset
-                save_state()
-        except Exception as e:
-            print("Слушатель ошибка:", e)
-            time.sleep(5)
-
-
-
-# ===================== FLASK =====================
+# ===================== WEBHOOK + FLASK =====================
 app = Flask(__name__)
 
 
@@ -2264,13 +2202,12 @@ def health():
 
 @app.route("/webhook/<token>", methods=["POST"])
 def webhook(token):
-    from flask import request
     if token != TELEGRAM_BOT_TOKEN:
         return "Unauthorized", 401
     try:
-        update = request.json
+        update = request.get_json(force=True, silent=True) or {}
         print("Webhook получил update:", update.get("update_id"))
-        
+
         def safe_handle():
             try:
                 handle_update(update)
@@ -2279,7 +2216,7 @@ def webhook(token):
                 print(e)
                 import traceback
                 traceback.print_exc()
-        
+
         threading.Thread(target=safe_handle, daemon=True).start()
         return "OK", 200
     except Exception as e:
@@ -2291,12 +2228,22 @@ def webhook(token):
 
 def setup_webhook():
     url = "https://api.telegram.org/bot" + TELEGRAM_BOT_TOKEN + "/setWebhook"
-    webhook_url = "https://garmin-bot-cd1p.onrender.com/webhook/" + TELEGRAM_BOT_TOKEN
+    webhook_url = WEBHOOK_BASE + "/webhook/" + TELEGRAM_BOT_TOKEN
     try:
-        r = requests.post(url, json={"url": webhook_url, "allowed_updates": ["message", "callback_query"]}, timeout=30)
+        r = requests.post(url, json={"url": webhook_url,
+                                     "allowed_updates": ["message", "callback_query"]}, timeout=30)
         print("Webhook setup:", r.json().get("ok"), r.json().get("description", ""))
     except Exception as e:
         print("Webhook setup ошибка:", e)
+
+
+def safe_scheduler():
+    try:
+        scheduler()
+    except Exception as e:
+        print("Планировщик упал:", e)
+        import traceback
+        traceback.print_exc()
 
 
 if __name__ == "__main__":
@@ -2309,21 +2256,11 @@ if __name__ == "__main__":
         print("Ошибка настройки меню:", e)
         import traceback
         traceback.print_exc()
-    
-    print("Запускаю планировщик...")
-    def safe_scheduler():
-        try:
-            print("Планировщик: вхожу в функцию")
-            scheduler()
-        except Exception as e:
-            print("Планировщик упал:", e)
-            import traceback
-            traceback.print_exc()
-    
+
     threading.Thread(target=safe_scheduler, daemon=True).start()
-    print("Планировщик запущен")
-    
+    print("Планировщик запущен (поток)")
+
     setup_webhook()
-    
+
     print("Веб-сервер на порту", PORT)
     app.run(host="0.0.0.0", port=PORT)
