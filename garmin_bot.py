@@ -2035,6 +2035,7 @@ HELP = ("🤖 ВСЕ КОМАНДЫ\n\n"
         "🎯 /set_goal <текст> — задать цель\n"
         "🎯 /my_goal — моя цель\n\n"
         "📋 /set_structure <текст> — структура недели\n"
+        "🔄 /reset_structure — сбросить структуру к стандартной\n"
         "🏋️ /set_inventory <текст> — обновить инвентарь\n\n"
         "🔍 /garmin_status — статус Garmin\n\n"
         "📥 /import_history — импорт 30 тренировок\n"
@@ -2048,6 +2049,7 @@ HELP = ("🤖 ВСЕ КОМАНДЫ\n\n"
 
 
 def handle_update(update):
+    # ===================== CALLBACK (кнопки) =====================
     if "callback_query" in update:
         cb = update["callback_query"]
         tg_api("answerCallbackQuery", {"callback_query_id": cb["id"]})
@@ -2094,6 +2096,7 @@ def handle_update(update):
                           "🔄 Напиши, куда перенести: 'перенеси на пятницу' или 'перенеси длительную на субботу'")
         return
 
+    # ===================== СООБЩЕНИЕ =====================
     msg = update.get("message") or {}
     text = (msg.get("text") or "").strip()
     if not text:
@@ -2101,6 +2104,7 @@ def handle_update(update):
     chat_id = str((msg.get("chat") or {}).get("id", ""))
     user = get_user(chat_id)
 
+    # Онбординг
     if not user.get("onboarding_done"):
         if text.lower().strip() in ("/start", "/reset", "сброс", "заново"):
             start_onboarding(chat_id)
@@ -2108,6 +2112,7 @@ def handle_update(update):
         handle_onboarding(chat_id, text)
         return
 
+    # Подтверждение добавления тренировки
     if (user.get("vars") or {}).get("confirm_add") and text.lower() in ["да", "да добавь", "добавь"]:
         user["vars"] = {}
         plan = user.get("plan_week") or {}
@@ -2121,6 +2126,7 @@ def handle_update(update):
             send_telegram("✅ Добавлено: Кардио 30 мин\n\n" + render_week(plan), chat_id)
         return
 
+    # Подтверждение структуры
     if (user.get("vars") or {}).get("confirm_structure") and text.lower() in ["да", "yes", "ок", "ok"]:
         user["week_structure"] = user.get("pending_structure")
         if "pending_structure" in user:
@@ -2130,6 +2136,7 @@ def handle_update(update):
         send_telegram("✅ Структура сохранена. Буду использовать её при генерации планов.", chat_id)
         return
 
+    # Ввод количества воды
     if (user.get("vars") or {}).get("waiting_water"):
         user["vars"] = {}
         save_state()
@@ -2140,6 +2147,7 @@ def handle_update(update):
             send_telegram("Это не число.", chat_id)
         return
 
+    # ===================== КОМАНДЫ =====================
     if text.startswith("/set_goal"):
         goal = text[len("/set_goal"):].strip()
         if goal:
@@ -2148,18 +2156,23 @@ def handle_update(update):
             send_telegram("✅ Цель сохранена: " + goal, chat_id)
         else:
             send_telegram("Напиши так: /set_goal пробежать полумарафон за 2 часа", chat_id)
+
     elif text == "/my_goal":
         send_telegram("🎯 Цель: " + (user.get("profile", {}).get("goal") or "не задана"), chat_id)
+
     elif text == "/water":
         w = get_water(user)
         left = max(0, int(w["target"]) - int(w["amount"]))
         send_telegram("💧 ВОДА СЕГОДНЯ\n\nВыпито: " + str(w["amount"]) + " мл\nНорма: " +
                       str(w["target"]) + " мл\nОсталось: " + str(left) + " мл",
                       chat_id, reply_markup=water_markup())
+
     elif text == "/week":
         send_telegram(render_week(user.get("plan_week")), chat_id)
+
     elif text == "/tomorrow":
         send_tomorrow_reminder(user, chat_id)
+
     elif text == "/newweek":
         send_telegram("⏳ Пересобираю неделю...", chat_id)
         try:
@@ -2180,6 +2193,14 @@ def handle_update(update):
             import traceback
             traceback.print_exc()
             send_telegram("❌ Ошибка при сборке недели: " + str(e)[:200], chat_id)
+
+    elif text == "/reset_structure":
+        user["week_structure"] = None
+        if "pending_structure" in user:
+            del user["pending_structure"]
+        save_state()
+        send_telegram("✅ Структура сброшена к стандартной. Напиши /newweek для пересборки.", chat_id)
+
     elif text.startswith("/set_structure"):
         structure_text = text[len("/set_structure"):].strip()
         if structure_text:
@@ -2200,6 +2221,7 @@ def handle_update(update):
                               "\n".join(d["day"] + ": " + d["type"] for d in structure), chat_id)
         else:
             send_telegram("Напиши так: /set_structure ПН отдых, ВТ легкий бег, СР силовая, ...", chat_id)
+
     elif text.startswith("/set_inventory"):
         inventory_text = text[len("/set_inventory"):].strip()
         if inventory_text:
@@ -2208,6 +2230,7 @@ def handle_update(update):
             send_telegram("✅ Инвентарь обновлён: " + ", ".join(user["profile"]["inventory"]), chat_id)
         else:
             send_telegram("Напиши так: /set_inventory гантели, резинки", chat_id)
+
     elif text == "/garmin_status":
         creds = user.get("garmin_credentials")
         if creds and creds.get("email") and creds.get("password"):
@@ -2216,6 +2239,7 @@ def handle_update(update):
             send_telegram("⚠️ Используются глобальные credentials.\nРекомендую настроить свои через онбординг.", chat_id)
         else:
             send_telegram("❌ Garmin не настроен. Пройди онбординг через /reset.", chat_id)
+
     elif text == "/import_history":
         creds = user.get("garmin_credentials")
         if (not creds or not creds.get("email") or not creds.get("password")) and not (GARMIN_EMAIL and GARMIN_PASSWORD):
@@ -2223,12 +2247,14 @@ def handle_update(update):
         else:
             send_telegram("⏳ Импортирую 30 тренировок...", chat_id)
             threading.Thread(target=import_history, args=(user, chat_id, 30), daemon=True).start()
+
     elif text.startswith("/race"):
         parts = text[len("/race"):].strip().split()
         if len(parts) >= 2:
             set_race_mode(user, chat_id, parts[0], " ".join(parts[1:]))
         else:
             send_telegram("Формат: /race <дата> <дистанция>\nПример: /race 15.10.2026 10км", chat_id)
+
     elif text == "/health":
         rec = user.get("recovery") or {}
         txt = "🩺 ВОССТАНОВЛЕНИЕ\n\n"
@@ -2247,6 +2273,7 @@ def handle_update(update):
         if not rec:
             txt += "Нет данных. Сделай тренировку — бот обновит."
         send_telegram(txt, chat_id)
+
     elif text == "/check":
         creds = user.get("garmin_credentials")
         if (not creds or not creds.get("email") or not creds.get("password")) and not (GARMIN_EMAIL and GARMIN_PASSWORD):
@@ -2254,6 +2281,7 @@ def handle_update(update):
         else:
             send_telegram("⏳ Проверяю Garmin...", chat_id)
             threading.Thread(target=check_garmin, args=(user, chat_id, True), daemon=True).start()
+
     elif text == "/status":
         w = get_water(user)
         b = get_baselines(user)
@@ -2277,10 +2305,13 @@ def handle_update(update):
             txt += "🏁 Соревнование: " + user["race_date"] + "\n"
         txt += "💾 Хранилище: " + ("GitHub Gist" if use_gist() else "локальный файл") + "\n"
         send_telegram(txt, chat_id)
+
     elif text in ("/help", "/start"):
         send_telegram(HELP, chat_id)
+
     elif text.startswith("/"):
         send_telegram("Не знаю такую команду. Список: /help", chat_id)
+
     else:
         handle_natural_language(user, chat_id, text)
 
