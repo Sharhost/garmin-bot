@@ -10,15 +10,15 @@ import tempfile
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-import matplotlib
-matplotlib.use('Agg')
-import matplotlib.pyplot as plt
-from matplotlib.font_manager import FontProperties
-
 import requests
 import urllib3
 import garminconnect
 from flask import Flask, request
+
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+from matplotlib.font_manager import FontProperties
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -282,6 +282,26 @@ def mmss(seconds):
 def sec_to_pace(x):
     x = int(round(x))
     return str(x // 60) + ":" + str(x % 60).zfill(2)
+
+
+def plural(n, one, few, many):
+    n = abs(int(n)) % 100
+    n1 = n % 10
+    if 10 < n < 20:
+        return many
+    if 1 < n1 < 5:
+        return few
+    if n1 == 1:
+        return one
+    return many
+
+
+def comparison_text(comparisons, with_emoji=True):
+    parts = []
+    for forms, count, emoji in comparisons:
+        word = plural(count, forms[0], forms[1], forms[2])
+        parts.append(str(count) + " " + word + (" " + emoji if with_emoji else ""))
+    return " или ".join(parts)
 
 
 # ===================== ХРАНИЛИЩЕ =====================
@@ -808,12 +828,11 @@ def build_week_plan(user):
             "details": details,
         })
 
-        return {"week": week_key(), "days": days,
+    return {"week": week_key(), "days": days,
             "focus": "Неделя с " + QUALITY_INSTRUMENTAL.get(quality_type, quality_type.lower()) + " в среду"}
 
 
 def commit_week_plan(user, plan):
-    """Единая точка сохранения плана + рост счётчика недель для ротации программ"""
     user["plan_week"] = plan
     user["profile"]["strength_weeks"] = user.get("profile", {}).get("strength_weeks", 0) + 1
     save_state()
@@ -1236,6 +1255,28 @@ def water_markup():
 
 
 # ===================== ОТЧЁТЫ =====================
+def get_daily_stats(user):
+    runs = user.get("runs") or []
+    week_ago = (now() - timedelta(days=7)).strftime("%Y-%m-%d")
+    daily = {i: {"km": 0, "cal": 0} for i in range(7)}
+    for r in runs:
+        d_str = r.get("date", "")[:10]
+        if d_str >= week_ago:
+            try:
+                dt = datetime.strptime(d_str, "%Y-%m-%d")
+                idx = dt.weekday()
+                daily[idx]["km"] += r.get("dist", 0)
+                daily[idx]["cal"] += r.get("calories", 0)
+            except Exception:
+                pass
+    return [daily[i] for i in range(7)]
+
+
+def get_pace_trend(user):
+    runs = user.get("runs") or []
+    return [r for r in runs if r.get("type") == "Бег" and r.get("pace_sec")][-10:]
+
+
 def get_weekly_stats(user):
     runs = user.get("runs") or []
     week_ago = (now() - timedelta(days=7)).strftime("%Y-%m-%d")
@@ -1276,32 +1317,13 @@ def get_weekly_stats(user):
 
 def get_calorie_comparisons(calories):
     comparisons = []
-    for name, kcal, emoji in CALORIE_COMPARISONS:
+    for forms, kcal, emoji in CALORIE_COMPARISONS:
         count = int(calories // kcal)
         if 1 <= count <= 30:
-            comparisons.append((name, count, emoji))
+            comparisons.append((forms, count, emoji))
     if len(comparisons) <= 2:
         return comparisons
     return random.sample(comparisons, 2)
-
-def plural(n, one, few, many):
-    n = abs(int(n)) % 100
-    n1 = n % 10
-    if 10 < n < 20:
-        return many
-    if 1 < n1 < 5:
-        return few
-    if n1 == 1:
-        return one
-    return many
-
-
-def comparison_text(comparisons, with_emoji=True):
-    parts = []
-    for forms, count, emoji in comparisons:
-        word = plural(count, forms[0], forms[1], forms[2])
-        parts.append(str(count) + " " + word + (" " + emoji if with_emoji else ""))
-    return " или ".join(parts)
 
 
 def get_font(size):
@@ -1314,28 +1336,6 @@ def get_font(size):
     except Exception:
         return None
 
-def get_daily_stats(user):
-    """Собирает км и калории по дням недели (ПН-ВС) за последние 7 дней"""
-    runs = user.get("runs") or []
-    week_ago = (now() - timedelta(days=7)).strftime("%Y-%m-%d")
-    daily = {i: {"km": 0, "cal": 0} for i in range(7)}
-    for r in runs:
-        d_str = r.get("date", "")[:10]
-        if d_str >= week_ago:
-            try:
-                dt = datetime.strptime(d_str, "%Y-%m-%d")
-                idx = dt.weekday()  # 0=ПН, 6=ВС
-                daily[idx]["km"] += r.get("dist", 0)
-                daily[idx]["cal"] += r.get("calories", 0)
-            except Exception:
-                pass
-    return [daily[i] for i in range(7)]
-
-
-def get_pace_trend(user):
-    """Последние 10 беговых тренировок для графика темпа"""
-    runs = user.get("runs") or []
-    return [r for r in runs if r.get("type") == "Бег" and r.get("pace_sec")][-10:]
 
 def create_weekly_report_image(user, stats, comparisons, prev=None):
     try:
@@ -1424,7 +1424,7 @@ def create_weekly_report_image(user, stats, comparisons, prev=None):
             axes[0].spines['top'].set_visible(False)
             axes[0].spines['right'].set_visible(False)
             axes[0].set_facecolor('#1a1f2e')
-            axes[0].invert_yaxis()  # Чем меньше время, тем лучше (график идёт вверх)
+            axes[0].invert_yaxis()
         else:
             axes[0].text(0.5, 0.5, "Нет данных по темпу", color='gray', ha='center', fontproperties=font_prop)
             axes[0].set_facecolor('#1a1f2e')
@@ -1455,14 +1455,11 @@ def create_weekly_report_image(user, stats, comparisons, prev=None):
         axes[2].spines['right'].set_visible(False)
         axes[2].set_facecolor('#1a1f2e')
 
-        # Сохраняем график во временный файл
         chart_path = os.path.join(tempfile.gettempdir(), "charts_temp.png")
         fig.savefig(chart_path, facecolor=fig.get_facecolor(), bbox_inches='tight', dpi=100)
         plt.close(fig)
 
-        # Вставляем график в основную картинку
         chart_img = Image.open(chart_path).convert("RGB")
-        # Масштабируем под ширину 1080
         chart_img = chart_img.resize((width, int(chart_img.height * width / chart_img.width)), Image.LANCZOS)
         img.paste(chart_img, (0, y))
         try:
@@ -1527,6 +1524,7 @@ def generate_weekly_report(user, chat_id):
 
     comparisons = get_calorie_comparisons(stats["total_calories"])
     img_path = create_weekly_report_image(user, stats, comparisons, prev)
+
     if img_path and send_photo(chat_id, img_path, caption="📊 Отчёт за неделю " + str(stats["week"])):
         try:
             os.remove(img_path)
@@ -1595,7 +1593,7 @@ def generate_monthly_report(user, chat_id):
 
     comparisons = get_calorie_comparisons(total_cal)
     if comparisons:
-        comp = " или ".join([str(c) + " " + n.lower() + " " + e for n, c, e in comparisons])
+        comp = comparison_text(comparisons)
         report += "\n🔥 Это как " + comp + "\n"
 
     if running:
@@ -2038,8 +2036,6 @@ HELP = ("🤖 ВСЕ КОМАНДЫ\n\n"
         "🎯 /my_goal — моя цель\n\n"
         "📋 /set_structure <текст> — структура недели\n"
         "🏋️ /set_inventory <текст> — обновить инвентарь\n\n"
-        "🔐 /set_garmin_email <email> — Garmin email\n"
-        "🔐 /set_garmin_password <пароль> — Garmin пароль\n"
         "🔍 /garmin_status — статус Garmin\n\n"
         "📥 /import_history — импорт 30 тренировок\n"
         "🏁 /race <дата> <дистанция> — режим соревнований\n\n"
@@ -2212,39 +2208,18 @@ def handle_update(update):
             send_telegram("✅ Инвентарь обновлён: " + ", ".join(user["profile"]["inventory"]), chat_id)
         else:
             send_telegram("Напиши так: /set_inventory гантели, резинки", chat_id)
-    elif text.startswith("/set_garmin_email"):
-        email = text[len("/set_garmin_email"):].strip()
-        if "@" in email:
-            if not user.get("garmin_credentials"):
-                user["garmin_credentials"] = {}
-            user["garmin_credentials"]["email"] = email
-            save_state()
-            send_telegram("✅ Garmin email сохранён: " + email, chat_id)
-        else:
-            send_telegram("❌ Это не похоже на email. Напиши так: /set_garmin_email user@example.com", chat_id)
-    elif text.startswith("/set_garmin_password"):
-        password = text[len("/set_garmin_password"):].strip()
-        if len(password) >= 6:
-            if not user.get("garmin_credentials"):
-                user["garmin_credentials"] = {}
-            user["garmin_credentials"]["password"] = password
-            save_state()
-            send_telegram("✅ Garmin пароль сохранён (не показываю в целях безопасности).", chat_id)
-        else:
-            send_telegram("❌ Пароль слишком короткий. Напиши так: /set_garmin_password <пароль>", chat_id)
     elif text == "/garmin_status":
         creds = user.get("garmin_credentials")
         if creds and creds.get("email") and creds.get("password"):
             send_telegram("✅ Garmin настроен\n\nEmail: " + creds["email"] + "\nПароль: ********", chat_id)
         elif GARMIN_EMAIL and GARMIN_PASSWORD:
-            send_telegram("⚠️ Используются глобальные credentials.\nРекомендую настроить свои: "
-                          "/set_garmin_email и /set_garmin_password", chat_id)
+            send_telegram("⚠️ Используются глобальные credentials.\nРекомендую настроить свои через онбординг.", chat_id)
         else:
-            send_telegram("❌ Garmin не настроен\n\nИспользуй:\n/set_garmin_email <email>\n/set_garmin_password <пароль>", chat_id)
+            send_telegram("❌ Garmin не настроен. Пройди онбординг через /reset.", chat_id)
     elif text == "/import_history":
         creds = user.get("garmin_credentials")
         if (not creds or not creds.get("email") or not creds.get("password")) and not (GARMIN_EMAIL and GARMIN_PASSWORD):
-            send_telegram("❌ Сначала настрой Garmin:\n/set_garmin_email <email>\n/set_garmin_password <пароль>", chat_id)
+            send_telegram("❌ Сначала настрой Garmin через онбординг.", chat_id)
         else:
             send_telegram("⏳ Импортирую 30 тренировок...", chat_id)
             threading.Thread(target=import_history, args=(user, chat_id, 30), daemon=True).start()
@@ -2275,7 +2250,7 @@ def handle_update(update):
     elif text == "/check":
         creds = user.get("garmin_credentials")
         if (not creds or not creds.get("email") or not creds.get("password")) and not (GARMIN_EMAIL and GARMIN_PASSWORD):
-            send_telegram("❌ Сначала настрой Garmin:\n/set_garmin_email <email>\n/set_garmin_password <пароль>", chat_id)
+            send_telegram("❌ Сначала настрой Garmin через онбординг.", chat_id)
         else:
             send_telegram("⏳ Проверяю Garmin...", chat_id)
             threading.Thread(target=check_garmin, args=(user, chat_id, True), daemon=True).start()
