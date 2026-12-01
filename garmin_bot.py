@@ -55,7 +55,7 @@ WORKOUT_TYPES = {
     "Горки": {"emoji": "🏔", "pace_key": "hill", "hr_key": "hill"},
     "Ходьба": {"emoji": "🚶", "pace_key": None, "hr_key": "walk"},
     "Силовая": {"emoji": "💪", "pace_key": None, "hr_key": None},
-    "Кардио": {"emoji": "👋", "pace_key": None, "hr_key": "cardio"},
+    "Кардио": {"emoji": "🚴", "pace_key": None, "hr_key": "cardio"},
 }
 
 QUALITY_TYPES = ["Интервалы", "Темповый", "Горки"]
@@ -901,6 +901,8 @@ def get_garmin_credentials(user):
     creds = user.get("garmin_credentials")
     if creds and creds.get("email") and creds.get("password"):
         return creds["email"], creds["password"]
+    if GARMIN_EMAIL and GARMIN_PASSWORD:
+        return GARMIN_EMAIL, GARMIN_PASSWORD
     return None, None
 
 
@@ -930,7 +932,7 @@ def backup_tokens(user):
 def garmin_login(user):
     email, password = get_garmin_credentials(user)
     if not email or not password:
-        raise Exception("Garmin не настроен. Используй /set_garmin_email и /set_garmin_password")
+        raise Exception("Garmin не настроен. Пройди онбординг через /reset")
     restore_tokens(user)
     client = garminconnect.Garmin(email, password)
     try:
@@ -1003,13 +1005,17 @@ def process_activity(user, chat_id, activity, client):
     dur_min = round((activity.get("duration") or 0) / 60.0, 1)
     hr = activity.get("averageHR") or "н/д"
     hrmax = activity.get("maxHR") or "н/д"
-    pace = mmss((dur_min * 60) / dist_km) if dist_km > 0.05 else "н/д"
     calories = activity.get("calories") or 0
 
     metrics = "🏃 " + cat.upper() + " · " + date_str + "\n\n"
-    metrics += "📏 Дистанция: " + str(dist_km) + " км\n"
+    
+    if cat in ["Бег", "Ходьба", "Плавание"] and dist_km > 0.1:
+        metrics += "📏 Дистанция: " + str(dist_km) + " км\n"
+        if cat in ["Бег", "Ходьба"]:
+            pace = mmss((dur_min * 60) / dist_km)
+            metrics += "⚡ Темп: " + pace + " /км\n"
+            
     metrics += "⏱ Время: " + dur_text(dur_min) + "\n"
-    metrics += "⚡ Темп: " + pace + " /км\n"
     metrics += "❤️ Пульс: средний " + str(hr) + " / макс " + str(hrmax) + "\n"
     metrics += "🔥 Калории: " + str(calories) + "\n"
 
@@ -1024,9 +1030,27 @@ def process_activity(user, chat_id, activity, client):
 
     send_telegram(metrics, chat_id)
 
+    plan = user.get("plan_week") or {}
+    days = plan.get("days") or []
+    today_plan = ""
+    if len(days) == 7:
+        today_idx = now().weekday()
+        tp = days[today_idx]
+        today_plan = tp.get("type", "") + " " + str(tp.get("duration", "")) + " мин"
+        if tp.get("hr"):
+            today_plan += ", пульс " + tp["hr"]
+
     goal = user.get("profile", {}).get("goal") or "не задана"
-    prompt = ("Цель: " + goal + "\nТренировка:\n" + metrics + "\n\n"
-              "Дай краткий разбор (2-3 предложения) и рекомендацию на следующую тренировку.")
+    
+    prompt = ("План на сегодня: " + (today_plan or "не задан") + "\n"
+              "Глобальная цель (только для контекста, НЕ сравнивай с ней): " + goal + "\n"
+              "Тип тренировки: " + cat + "\n"
+              "Тренировка:\n" + metrics + "\n\n"
+              "Дай разбор именно для типа '" + cat + "'. "
+              "НЕ сравнивай с глобальной целью — она долгосрочная. "
+              "Оцени пульс, длительность и соответствие плану на день. "
+              "Дай короткую рекомендацию.")
+              
     analysis = ask_gigachat(prompt)
     send_telegram(analysis, chat_id)
 
@@ -1371,7 +1395,6 @@ def create_weekly_report_image(user, stats, comparisons, prev=None):
         comp = comparison_text(comparisons, with_emoji=False)
         draw.text((60, y), "Это как " + comp, fill=(251, 146, 60), font=font_small)
 
-    # ===================== ГРАФИКИ =====================
     font_path = os.path.join(BASE_DIR, "DejaVuSans.ttf")
     if not os.path.exists(font_path):
         font_path = None
@@ -1381,7 +1404,6 @@ def create_weekly_report_image(user, stats, comparisons, prev=None):
         fig, axes = plt.subplots(3, 1, figsize=(10.8, 14), facecolor='#1a1f2e')
         fig.subplots_adjust(hspace=0.4)
 
-        # 1. График темпа
         pace_runs = get_pace_trend(user)
         if pace_runs:
             dates = [r.get("date", "")[5:10] for r in pace_runs]
@@ -1400,7 +1422,6 @@ def create_weekly_report_image(user, stats, comparisons, prev=None):
             axes[0].text(0.5, 0.5, "Нет данных по темпу", color='gray', ha='center', fontproperties=font_prop)
             axes[0].set_facecolor('#1a1f2e')
 
-        # 2. Километраж по дням
         daily = get_daily_stats(user)
         days_labels = DAY_NAMES
         km_vals = [d["km"] for d in daily]
@@ -1414,7 +1435,6 @@ def create_weekly_report_image(user, stats, comparisons, prev=None):
         axes[1].spines['right'].set_visible(False)
         axes[1].set_facecolor('#1a1f2e')
 
-        # 3. Калории по дням
         cal_vals = [d["cal"] for d in daily]
         axes[2].bar(days_labels, cal_vals, color='#1e40af', width=0.6)
         axes[2].set_title("Сожжено калорий по дням", color='white', fontproperties=font_prop, fontsize=14)
@@ -1539,7 +1559,6 @@ def generate_monthly_report(user, chat_id):
                "calories": total_cal, "avg_pace": avg_pace, "count": len(month_runs)})
     user["monthly_history"] = mh[-12:]
 
-    # Текстовый отчёт
     report = "📊 МЕСЯЧНЫЙ ОТЧЁТ " + now().strftime("%B %Y") + "\n\n"
     report += "🏃 Тренировок: " + str(len(month_runs)) + "\n"
     report += "📏 Километраж: " + str(total_km) + " км\n"
@@ -1582,7 +1601,6 @@ def generate_monthly_report(user, chat_id):
 
     send_telegram(report, chat_id)
 
-    # ===================== КАРТИНКА 1: Статистика =====================
     try:
         from PIL import Image, ImageDraw
         width, height = 1080, 1400
@@ -1644,7 +1662,6 @@ def generate_monthly_report(user, chat_id):
     except Exception as e:
         print("Ошибка картинки 1:", e)
 
-    # ===================== КАРТИНКА 2: График прогресса =====================
     try:
         font_path = os.path.join(BASE_DIR, "DejaVuSans.ttf")
         if not os.path.exists(font_path):
@@ -2126,7 +2143,6 @@ HELP = ("🤖 ВСЕ КОМАНДЫ\n\n"
 
 
 def handle_update(update):
-    # ===================== CALLBACK (кнопки) =====================
     if "callback_query" in update:
         cb = update["callback_query"]
         tg_api("answerCallbackQuery", {"callback_query_id": cb["id"]})
@@ -2173,7 +2189,6 @@ def handle_update(update):
                           "🔄 Напиши, куда перенести: 'перенеси на пятницу' или 'перенеси длительную на субботу'")
         return
 
-    # ===================== СООБЩЕНИЕ =====================
     msg = update.get("message") or {}
     text = (msg.get("text") or "").strip()
     if not text:
@@ -2181,7 +2196,6 @@ def handle_update(update):
     chat_id = str((msg.get("chat") or {}).get("id", ""))
     user = get_user(chat_id)
 
-    # Онбординг
     if not user.get("onboarding_done"):
         if text.lower().strip() in ("/start", "/reset", "сброс", "заново"):
             start_onboarding(chat_id)
@@ -2189,7 +2203,6 @@ def handle_update(update):
         handle_onboarding(chat_id, text)
         return
 
-    # Подтверждение добавления тренировки
     if (user.get("vars") or {}).get("confirm_add") and text.lower() in ["да", "да добавь", "добавь"]:
         user["vars"] = {}
         plan = user.get("plan_week") or {}
@@ -2203,7 +2216,6 @@ def handle_update(update):
             send_telegram("✅ Добавлено: Кардио 30 мин\n\n" + render_week(plan), chat_id)
         return
 
-    # Подтверждение структуры
     if (user.get("vars") or {}).get("confirm_structure") and text.lower() in ["да", "yes", "ок", "ok"]:
         user["week_structure"] = user.get("pending_structure")
         if "pending_structure" in user:
@@ -2213,7 +2225,6 @@ def handle_update(update):
         send_telegram("✅ Структура сохранена. Буду использовать её при генерации планов.", chat_id)
         return
 
-    # Ввод количества воды
     if (user.get("vars") or {}).get("waiting_water"):
         user["vars"] = {}
         save_state()
@@ -2224,7 +2235,6 @@ def handle_update(update):
             send_telegram("Это не число.", chat_id)
         return
 
-    # ===================== КОМАНДЫ =====================
     if text == "/reset":
         start_onboarding(chat_id)
 
@@ -2406,8 +2416,11 @@ def handle_update(update):
             send_telegram(txt, chat_id)
             
             goal = user.get("profile", {}).get("goal") or "не задана"
-            prompt = ("Цель: " + goal + "\nТренировка:\n" + txt + "\n\n"
-                      "Дай краткий разбор (2-3 предложения) и рекомендацию на следующую тренировку.")
+            prompt = ("Глобальная цель (только для контекста, НЕ сравнивай с ней): " + goal + "\n"
+                      "Тренировка:\n" + txt + "\n\n"
+                      "Дай разбор: что получилось, над чем работать. "
+                      "НЕ сравнивай с глобальной целью — она долгосрочная. "
+                      "Рекомендация на следующую тренировку.")
             send_telegram(ask_gigachat(prompt), chat_id)
 
     elif text == "/history":
@@ -2456,8 +2469,11 @@ def handle_update(update):
                 send_telegram(txt, chat_id)
                 
                 goal = user.get("profile", {}).get("goal") or "не задана"
-                prompt = ("Цель: " + goal + "\nТренировка:\n" + txt + "\n\n"
-                          "Дай краткий разбор (2-3 предложения) и рекомендацию.")
+                prompt = ("Глобальная цель (только для контекста, НЕ сравнивай с ней): " + goal + "\n"
+                          "Тренировка:\n" + txt + "\n\n"
+                          "Дай разбор: что получилось, над чем работать. "
+                          "НЕ сравнивай с глобальной целью — она долгосрочная. "
+                          "Рекомендация.")
                 send_telegram(ask_gigachat(prompt), chat_id)
             else:
                 send_telegram("Не нашёл тренировку на эту дату. Посмотри доступные через /history.", chat_id)
