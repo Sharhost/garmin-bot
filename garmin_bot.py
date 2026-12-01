@@ -544,7 +544,6 @@ def build_hr_zones(hr_max, hr_rest, easy_center):
             zones["long"] = (zones["long"][0], cap)
     return zones
 
-
 def get_baselines(user):
     runs = user.get("runs") or []
     data = [(r["hr"], r["pace_sec"]) for r in runs
@@ -561,7 +560,7 @@ def get_baselines(user):
     if hist:
         hr_rest = int(hist[-1].get("v") or 0)
 
-        all_hrs = [r["hr"] for r in runs if isinstance(r.get("hr"), (int, float)) and r["hr"] > 60]
+    all_hrs = [r["hr"] for r in runs if isinstance(r.get("hr"), (int, float)) and r["hr"] > 60]
     median_hr = sorted(all_hrs)[len(all_hrs) // 2] if all_hrs else 0
 
     easy_center = 0
