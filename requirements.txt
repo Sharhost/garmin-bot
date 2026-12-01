@@ -4,3 +4,4 @@ urllib3>=2.0
 Flask>=3.0
 tzdata
 Pillow>=10.0
+matplotlib>=3.7
