@@ -1784,6 +1784,7 @@ def send_tomorrow_reminder(user, chat_id):
 def start_onboarding(chat_id):
     user = get_user(chat_id)
     user["onboarding_step"] = 1
+    user["onboarding_done"] = False
     save_state()
     send_telegram("👋 Привет! Я твой персональный ИИ-тренер.\n\n"
                   "Давай познакомимся. Как к тебе обращаться?", chat_id)
@@ -2378,6 +2379,9 @@ def handle_update(update):
             txt += "🏁 Соревнование: " + user["race_date"] + "\n"
         txt += "💾 Хранилище: " + ("GitHub Gist" if use_gist() else "локальный файл") + "\n"
         send_telegram(txt, chat_id)
+
+    elif text == "/reset":
+        start_onboarding(chat_id)
 
     elif text in ("/help", "/start"):
         send_telegram(HELP, chat_id)
