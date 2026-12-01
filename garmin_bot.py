@@ -2156,6 +2156,7 @@ HELP = ("🤖 ВСЕ КОМАНДЫ\n\n"
 
 
 def handle_update(update):
+    # ===================== CALLBACK (кнопки) =====================
     if "callback_query" in update:
         cb = update["callback_query"]
         tg_api("answerCallbackQuery", {"callback_query_id": cb["id"]})
@@ -2202,6 +2203,7 @@ def handle_update(update):
                           "🔄 Напиши, куда перенести: 'перенеси на пятницу' или 'перенеси длительную на субботу'")
         return
 
+    # ===================== СООБЩЕНИЕ =====================
     msg = update.get("message") or {}
     text = (msg.get("text") or "").strip()
     if not text:
@@ -2209,6 +2211,7 @@ def handle_update(update):
     chat_id = str((msg.get("chat") or {}).get("id", ""))
     user = get_user(chat_id)
 
+    # Онбординг
     if not user.get("onboarding_done"):
         if text.lower().strip() in ("/start", "/reset", "сброс", "заново"):
             start_onboarding(chat_id)
@@ -2216,6 +2219,7 @@ def handle_update(update):
         handle_onboarding(chat_id, text)
         return
 
+    # Подтверждение добавления тренировки
     if (user.get("vars") or {}).get("confirm_add") and text.lower() in ["да", "да добавь", "добавь"]:
         user["vars"] = {}
         plan = user.get("plan_week") or {}
@@ -2229,6 +2233,7 @@ def handle_update(update):
             send_telegram("✅ Добавлено: Кардио 30 мин\n\n" + render_week(plan), chat_id)
         return
 
+    # Подтверждение структуры
     if (user.get("vars") or {}).get("confirm_structure") and text.lower() in ["да", "yes", "ок", "ok"]:
         user["week_structure"] = user.get("pending_structure")
         if "pending_structure" in user:
@@ -2238,6 +2243,7 @@ def handle_update(update):
         send_telegram("✅ Структура сохранена. Буду использовать её при генерации планов.", chat_id)
         return
 
+    # Ввод количества воды
     if (user.get("vars") or {}).get("waiting_water"):
         user["vars"] = {}
         save_state()
@@ -2248,6 +2254,7 @@ def handle_update(update):
             send_telegram("Это не число.", chat_id)
         return
 
+    # ===================== КОМАНДЫ =====================
     if text == "/reset":
         start_onboarding(chat_id)
 
@@ -2409,7 +2416,7 @@ def handle_update(update):
         txt += "💾 Хранилище: " + ("GitHub Gist" if use_gist() else "локальный файл") + "\n"
         send_telegram(txt, chat_id)
 
-        elif text == "/last":
+    elif text == "/last":
         runs = user.get("runs") or []
         if not runs:
             send_telegram("История пуста. Сделай /import_history или пройди тренировку.", chat_id)
@@ -2473,7 +2480,7 @@ def handle_update(update):
                     found = r
                     break
             
-                        if found:
+            if found:
                 txt = "🏃 ТРЕНИРОВКА " + str(found.get("date", ""))[:10] + "\n\n"
                 txt += "📏 Дистанция: " + str(found.get("dist", 0)) + " км\n"
                 txt += "⏱ Время: " + dur_text(found.get("dur", 0)) + "\n"
@@ -2498,6 +2505,8 @@ def handle_update(update):
                           "НЕ сравнивай с глобальной целью — она долгосрочная. "
                           "Рекомендация.")
                 send_telegram(ask_gigachat(prompt), chat_id)
+            else:
+                send_telegram("Не нашёл тренировку на эту дату. Посмотри доступные через /history.", chat_id)
 
     elif text in ("/help", "/start"):
         send_telegram(HELP, chat_id)
