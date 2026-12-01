@@ -1566,6 +1566,7 @@ def generate_monthly_report(user, chat_id):
                "calories": total_cal, "avg_pace": avg_pace, "count": len(month_runs)})
     user["monthly_history"] = mh[-12:]
 
+    # Текстовый отчёт
     report = "📊 МЕСЯЧНЫЙ ОТЧЁТ " + now().strftime("%B %Y") + "\n\n"
     report += "🏃 Тренировок: " + str(len(month_runs)) + "\n"
     report += "📏 Километраж: " + str(total_km) + " км\n"
@@ -1607,6 +1608,107 @@ def generate_monthly_report(user, chat_id):
         report += "\n🎯 Цель: " + goal + "\nСредний темп месяца: " + sec_to_pace(avg_pace) + " /км — держим курс!\n"
 
     send_telegram(report, chat_id)
+
+    # ===================== КАРТИНКА 1: Статистика =====================
+    try:
+        from PIL import Image, ImageDraw
+        width, height = 1080, 1400
+        img1 = Image.new("RGB", (width, height), color=(26, 31, 46))
+        draw1 = ImageDraw.Draw(img1)
+
+        font_title = get_font(52)
+        font_text = get_font(38)
+        font_small = get_font(30)
+
+        y = 60
+        draw1.text((60, y), "МЕСЯЧНЫЙ ОТЧЁТ", fill="white", font=font_title)
+        y += 30
+        draw1.text((60, y), now().strftime("%B %Y"), fill=(156, 163, 175), font=font_small)
+        y += 80
+
+        lines = [
+            ("🏃 Тренировок", str(len(month_runs))),
+            ("📏 Километраж", str(total_km) + " км"),
+        ]
+        if walk_km:
+            lines.append(("🚶 Ходьба", str(walk_km) + " км"))
+        lines.extend([
+            ("⏱ Время", dur_text(total_time)),
+            ("🔥 Калории", str(total_cal) + " ккал"),
+        ])
+        if avg_pace:
+            lines.append(("⚡ Средний темп", sec_to_pace(avg_pace) + " /км"))
+
+        for label, value in lines:
+            draw1.text((60, y), label, fill=(156, 163, 175), font=font_small)
+            draw1.text((60, y + 32), value, fill="white", font=font_text)
+            y += 90
+
+        if w_target > 0:
+            draw1.text((60, y), "💧 Вода", fill=(156, 163, 175), font=font_small)
+            diff = w_target - w_drunk
+            if diff > 0:
+                water_val = str(w_drunk) + " мл из " + str(w_target) + " мл (не дотянул " + str(diff) + " мл)"
+            else:
+                water_val = str(w_drunk) + " мл из " + str(w_target) + " мл ✓"
+            draw1.text((60, y + 32), water_val, fill=(122, 199, 255), font=font_text)
+            y += 90
+
+        if prev:
+            km_diff = total_km - prev.get("km", 0)
+            sign = "+" if km_diff >= 0 else ""
+            color = (154, 222, 128) if km_diff >= 0 else (248, 113, 113)
+            draw1.text((60, y), "📈 К прошлому месяцу", fill=(156, 163, 175), font=font_small)
+            draw1.text((60, y + 32), sign + f"{km_diff:.1f}" + " км", fill=color, font=font_text)
+
+        img1_path = os.path.join(tempfile.gettempdir(), "monthly_report_1_" + now().strftime("%Y-%m") + ".png")
+        img1.save(img1_path)
+        send_photo(chat_id, img1_path, caption="📊 Месячный отчёт — часть 1")
+        try:
+            os.remove(img1_path)
+        except Exception:
+            pass
+    except Exception as e:
+        print("Ошибка картинки 1:", e)
+
+    # ===================== КАРТИНКА 2: График прогресса =====================
+    try:
+        font_path = os.path.join(BASE_DIR, "DejaVuSans.ttf")
+        if not os.path.exists(font_path):
+            font_path = None
+        font_prop = FontProperties(fname=font_path) if font_path else None
+
+        fig, ax = plt.subplots(figsize=(10.8, 8), facecolor='#1a1f2e')
+
+        if len(mh) >= 2:
+            months = [m["month"] for m in mh]
+            km_vals = [m["km"] for m in mh]
+            ax.plot(months, km_vals, color='#fb923c', marker='o', linewidth=2, markersize=8, label='Километраж')
+            ax.set_title("Прогресс по месяцам", color='white', fontproperties=font_prop, fontsize=16)
+            ax.set_ylabel("км", color='white', fontproperties=font_prop, fontsize=12)
+            ax.tick_params(colors='white')
+            ax.spines['bottom'].set_color('white')
+            ax.spines['left'].set_color('white')
+            ax.spines['top'].set_visible(False)
+            ax.spines['right'].set_visible(False)
+            ax.set_facecolor('#1a1f2e')
+            ax.legend(prop=font_prop, facecolor='#1a1f2e', edgecolor='white', labelcolor='white')
+        else:
+            ax.text(0.5, 0.5, "Нужно минимум 2 месяца данных", color='gray', ha='center', fontproperties=font_prop)
+            ax.set_facecolor('#1a1f2e')
+
+        chart_path = os.path.join(tempfile.gettempdir(), "monthly_chart.png")
+        fig.savefig(chart_path, facecolor=fig.get_facecolor(), bbox_inches='tight', dpi=100)
+        plt.close(fig)
+
+        send_photo(chat_id, chart_path, caption="📊 Месячный отчёт — график прогресса")
+        try:
+            os.remove(chart_path)
+        except Exception:
+            pass
+    except Exception as e:
+        print("Ошибка картинки 2:", e)
+
     save_state()
 
 
