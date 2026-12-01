@@ -2270,10 +2270,22 @@ def webhook(token):
     try:
         update = request.json
         print("Webhook получил update:", update.get("update_id"))
-        threading.Thread(target=handle_update, args=(update,), daemon=True).start()
+        
+        def safe_handle():
+            try:
+                handle_update(update)
+            except Exception as e:
+                print("=== ОШИБКА В handle_update ===")
+                print(e)
+                import traceback
+                traceback.print_exc()
+        
+        threading.Thread(target=safe_handle, daemon=True).start()
         return "OK", 200
     except Exception as e:
         print("Webhook ошибка:", e)
+        import traceback
+        traceback.print_exc()
         return "Error", 500
 
 
