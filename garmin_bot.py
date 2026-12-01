@@ -1006,6 +1006,11 @@ def process_activity(user, chat_id, activity, client):
     hr = activity.get("averageHR") or "н/д"
     hrmax = activity.get("maxHR") or "н/д"
     calories = activity.get("calories") or 0
+    
+    # Каденс и мощность
+    cadence = activity.get("averageRunningCadenceInStepsPerMinute") or activity.get("averageCadence")
+    power = activity.get("averagePower")
+    max_power = activity.get("maxPower")
 
     metrics = "🏃 " + cat.upper() + " · " + date_str + "\n\n"
     
@@ -1014,9 +1019,16 @@ def process_activity(user, chat_id, activity, client):
         if cat in ["Бег", "Ходьба"]:
             pace = mmss((dur_min * 60) / dist_km)
             metrics += "⚡ Темп: " + pace + " /км\n"
-            
+            if cadence:
+                metrics += "👣 Каденс: " + str(int(cadence)) + " ш/мин\n"
+                
     metrics += "⏱ Время: " + dur_text(dur_min) + "\n"
     metrics += "❤️ Пульс: средний " + str(hr) + " / макс " + str(hrmax) + "\n"
+    if power:
+        metrics += "⚡ Мощность: " + str(int(power)) + " Вт"
+        if max_power:
+            metrics += " (макс " + str(int(max_power)) + ")"
+        metrics += "\n"
     metrics += "🔥 Калории: " + str(calories) + "\n"
 
     rec = get_recovery(user, client, today())
@@ -1048,7 +1060,7 @@ def process_activity(user, chat_id, activity, client):
               "Тренировка:\n" + metrics + "\n\n"
               "Дай разбор именно для типа '" + cat + "'. "
               "НЕ сравнивай с глобальной целью — она долгосрочная. "
-              "Оцени пульс, длительность и соответствие плану на день. "
+              "Оцени пульс, длительность, каденс (если есть) и соответствие плану на день. "
               "Дай короткую рекомендацию.")
               
     analysis = ask_gigachat(prompt)
@@ -1058,13 +1070,14 @@ def process_activity(user, chat_id, activity, client):
         runs = user.get("runs") or []
         entry = {"date": date_str, "dist": dist_km, "dur": dur_min, "hr": hr,
                  "hrmax": hrmax if isinstance(hrmax, (int, float)) else 0,
-                 "type": cat, "calories": calories}
+                 "type": cat, "calories": calories,
+                 "cadence": int(cadence) if cadence else None,
+                 "power": int(power) if power else None}
         if dist_km > 0.05:
             entry["pace_sec"] = int(round(dur_min * 60 / dist_km))
         runs.append(entry)
         user["runs"] = runs[-30:]
     save_state()
-
 
 def check_garmin(user, chat_id, manual=False):
     try:
@@ -2396,7 +2409,7 @@ def handle_update(update):
         txt += "💾 Хранилище: " + ("GitHub Gist" if use_gist() else "локальный файл") + "\n"
         send_telegram(txt, chat_id)
 
-    elif text == "/last":
+        elif text == "/last":
         runs = user.get("runs") or []
         if not runs:
             send_telegram("История пуста. Сделай /import_history или пройди тренировку.", chat_id)
@@ -2408,17 +2421,22 @@ def handle_update(update):
             txt += "⏱ Время: " + dur_text(last.get("dur", 0)) + "\n"
             if last.get("pace_sec"):
                 txt += "⚡ Темп: " + sec_to_pace(last["pace_sec"]) + " /км\n"
+            if last.get("cadence"):
+                txt += "👣 Каденс: " + str(last["cadence"]) + " ш/мин\n"
             txt += "❤️ Пульс: средний " + str(last.get("hr", "н/д"))
             if last.get("hrmax"):
                 txt += " / макс " + str(last["hrmax"])
-            txt += "\n🔥 Калории: " + str(last.get("calories", 0)) + "\n"
+            txt += "\n"
+            if last.get("power"):
+                txt += "⚡ Мощность: " + str(last["power"]) + " Вт\n"
+            txt += "🔥 Калории: " + str(last.get("calories", 0)) + "\n"
             txt += "🏋️ Тип: " + str(last.get("type", "")) + "\n\n"
             send_telegram(txt, chat_id)
             
             goal = user.get("profile", {}).get("goal") or "не задана"
             prompt = ("Глобальная цель (только для контекста, НЕ сравнивай с ней): " + goal + "\n"
                       "Тренировка:\n" + txt + "\n\n"
-                      "Дай разбор: что получилось, над чем работать. "
+                      "Дай разбор: что получилось, над чем работать (включая каденс и мощность, если есть). "
                       "НЕ сравнивай с глобальной целью — она долгосрочная. "
                       "Рекомендация на следующую тренировку.")
             send_telegram(ask_gigachat(prompt), chat_id)
@@ -2455,16 +2473,21 @@ def handle_update(update):
                     found = r
                     break
             
-            if found:
+                        if found:
                 txt = "🏃 ТРЕНИРОВКА " + str(found.get("date", ""))[:10] + "\n\n"
                 txt += "📏 Дистанция: " + str(found.get("dist", 0)) + " км\n"
                 txt += "⏱ Время: " + dur_text(found.get("dur", 0)) + "\n"
                 if found.get("pace_sec"):
                     txt += "⚡ Темп: " + sec_to_pace(found["pace_sec"]) + " /км\n"
+                if found.get("cadence"):
+                    txt += "👣 Каденс: " + str(found["cadence"]) + " ш/мин\n"
                 txt += "❤️ Пульс: средний " + str(found.get("hr", "н/д"))
                 if found.get("hrmax"):
                     txt += " / макс " + str(found["hrmax"])
-                txt += "\n🔥 Калории: " + str(found.get("calories", 0)) + "\n"
+                txt += "\n"
+                if found.get("power"):
+                    txt += "⚡ Мощность: " + str(found["power"]) + " Вт\n"
+                txt += "🔥 Калории: " + str(found.get("calories", 0)) + "\n"
                 txt += "🏋️ Тип: " + str(found.get("type", "")) + "\n\n"
                 send_telegram(txt, chat_id)
                 
@@ -2475,8 +2498,6 @@ def handle_update(update):
                           "НЕ сравнивай с глобальной целью — она долгосрочная. "
                           "Рекомендация.")
                 send_telegram(ask_gigachat(prompt), chat_id)
-            else:
-                send_telegram("Не нашёл тренировку на эту дату. Посмотри доступные через /history.", chat_id)
 
     elif text in ("/help", "/start"):
         send_telegram(HELP, chat_id)
