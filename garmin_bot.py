@@ -10,6 +10,11 @@ import tempfile
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+from matplotlib.font_manager import FontProperties
+
 import requests
 import urllib3
 import garminconnect
@@ -1309,14 +1314,36 @@ def get_font(size):
     except Exception:
         return None
 
+def get_daily_stats(user):
+    """Собирает км и калории по дням недели (ПН-ВС) за последние 7 дней"""
+    runs = user.get("runs") or []
+    week_ago = (now() - timedelta(days=7)).strftime("%Y-%m-%d")
+    daily = {i: {"km": 0, "cal": 0} for i in range(7)}
+    for r in runs:
+        d_str = r.get("date", "")[:10]
+        if d_str >= week_ago:
+            try:
+                dt = datetime.strptime(d_str, "%Y-%m-%d")
+                idx = dt.weekday()  # 0=ПН, 6=ВС
+                daily[idx]["km"] += r.get("dist", 0)
+                daily[idx]["cal"] += r.get("calories", 0)
+            except Exception:
+                pass
+    return [daily[i] for i in range(7)]
 
-def create_weekly_report_image(stats, comparisons, prev=None):
+
+def get_pace_trend(user):
+    """Последние 10 беговых тренировок для графика темпа"""
+    runs = user.get("runs") or []
+    return [r for r in runs if r.get("type") == "Бег" and r.get("pace_sec")][-10:]
+
+def create_weekly_report_image(user, stats, comparisons, prev=None):
     try:
         from PIL import Image, ImageDraw
     except Exception:
         return None
 
-    width, height = 1080, 1920
+    width, height = 1080, 2600
     img = Image.new("RGB", (width, height), color=(26, 31, 46))
     draw = ImageDraw.Draw(img)
 
@@ -1373,6 +1400,79 @@ def create_weekly_report_image(stats, comparisons, prev=None):
         comp = comparison_text(comparisons, with_emoji=False)
         draw.text((60, y), "Это как " + comp, fill=(251, 146, 60), font=font_small)
 
+    # ===================== ГРАФИКИ =====================
+    font_path = os.path.join(BASE_DIR, "DejaVuSans.ttf")
+    if not os.path.exists(font_path):
+        font_path = None
+    font_prop = FontProperties(fname=font_path) if font_path else None
+
+    try:
+        fig, axes = plt.subplots(3, 1, figsize=(10.8, 14), facecolor='#1a1f2e')
+        fig.subplots_adjust(hspace=0.4)
+
+        # 1. График темпа
+        pace_runs = get_pace_trend(user)
+        if pace_runs:
+            dates = [r.get("date", "")[5:10] for r in pace_runs]
+            paces_min = [r["pace_sec"] / 60.0 for r in pace_runs]
+            axes[0].plot(dates, paces_min, color='#fb923c', marker='o', linewidth=2, markersize=6)
+            axes[0].set_title("Темп последних тренировок (мин/км)", color='white', fontproperties=font_prop, fontsize=14)
+            axes[0].set_ylabel("мин/км", color='white', fontproperties=font_prop)
+            axes[0].tick_params(colors='white')
+            axes[0].spines['bottom'].set_color('white')
+            axes[0].spines['left'].set_color('white')
+            axes[0].spines['top'].set_visible(False)
+            axes[0].spines['right'].set_visible(False)
+            axes[0].set_facecolor('#1a1f2e')
+            axes[0].invert_yaxis()  # Чем меньше время, тем лучше (график идёт вверх)
+        else:
+            axes[0].text(0.5, 0.5, "Нет данных по темпу", color='gray', ha='center', fontproperties=font_prop)
+            axes[0].set_facecolor('#1a1f2e')
+
+        # 2. Километраж по дням
+        daily = get_daily_stats(user)
+        days_labels = DAY_NAMES
+        km_vals = [d["km"] for d in daily]
+        axes[1].bar(days_labels, km_vals, color='#9a3412', width=0.6)
+        axes[1].set_title("Километраж по дням", color='white', fontproperties=font_prop, fontsize=14)
+        axes[1].set_ylabel("км", color='white', fontproperties=font_prop)
+        axes[1].tick_params(colors='white')
+        axes[1].spines['bottom'].set_color('white')
+        axes[1].spines['left'].set_color('white')
+        axes[1].spines['top'].set_visible(False)
+        axes[1].spines['right'].set_visible(False)
+        axes[1].set_facecolor('#1a1f2e')
+
+        # 3. Калории по дням
+        cal_vals = [d["cal"] for d in daily]
+        axes[2].bar(days_labels, cal_vals, color='#1e40af', width=0.6)
+        axes[2].set_title("Сожжено калорий по дням", color='white', fontproperties=font_prop, fontsize=14)
+        axes[2].set_ylabel("ккал", color='white', fontproperties=font_prop)
+        axes[2].tick_params(colors='white')
+        axes[2].spines['bottom'].set_color('white')
+        axes[2].spines['left'].set_color('white')
+        axes[2].spines['top'].set_visible(False)
+        axes[2].spines['right'].set_visible(False)
+        axes[2].set_facecolor('#1a1f2e')
+
+        # Сохраняем график во временный файл
+        chart_path = os.path.join(tempfile.gettempdir(), "charts_temp.png")
+        fig.savefig(chart_path, facecolor=fig.get_facecolor(), bbox_inches='tight', dpi=100)
+        plt.close(fig)
+
+        # Вставляем график в основную картинку
+        chart_img = Image.open(chart_path).convert("RGB")
+        # Масштабируем под ширину 1080
+        chart_img = chart_img.resize((width, int(chart_img.height * width / chart_img.width)), Image.LANCZOS)
+        img.paste(chart_img, (0, y))
+        try:
+            os.remove(chart_path)
+        except Exception:
+            pass
+    except Exception as e:
+        print("Ошибка генерации графиков:", e)
+        draw.text((60, y), "(Графики не удалось построить)", fill="red", font=font_small)
+
     img_path = os.path.join(tempfile.gettempdir(), "weekly_report_" + str(stats["week"]) + ".png")
     img.save(img_path)
     return img_path
@@ -1426,8 +1526,7 @@ def generate_weekly_report(user, chat_id):
     user["weekly_history"] = history[-52:]
 
     comparisons = get_calorie_comparisons(stats["total_calories"])
-    img_path = create_weekly_report_image(stats, comparisons, prev)
-
+    img_path = create_weekly_report_image(user, stats, comparisons, prev)
     if img_path and send_photo(chat_id, img_path, caption="📊 Отчёт за неделю " + str(stats["week"])):
         try:
             os.remove(img_path)
