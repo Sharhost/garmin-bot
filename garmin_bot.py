@@ -54,6 +54,7 @@ WORKOUT_TYPES = {
 }
 
 QUALITY_TYPES = ["Интервалы", "Темповый", "Горки"]
+QUALITY_INSTRUMENTAL = {"Интервалы": "интервалами", "Темповый": "темповой работой", "Горки": "горками"}
 RUN_TYPES = ["Бег легко", "Восстановительный", "Длительный", "Темповый", "Интервалы", "Горки"]
 
 SBU_EXERCISES = [
@@ -75,22 +76,22 @@ SYNONYMS = {
 }
 
 CALORIE_COMPARISONS = [
-    ("Бургер (большой)", 600, "🍔"),
-    ("Кусок пиццы «Маргарита»", 280, "🍕"),
-    ("Порция пасты карбонара", 650, "🍝"),
-    ("Шоколадный батончик (Snickers)", 280, "🍫"),
-    ("Чашка кофе с молоком и сахаром", 180, "☕"),
-    ("Стакан колы", 110, "🥤"),
-    ("Порция картошки фри", 380, "🍟"),
-    ("Кусок торта «Наполеон»", 400, "🍰"),
-    ("Литр пива", 440, "🍺"),
-    ("Пачка чипсов", 800, "🥔"),
-    ("Порция мороженого", 220, "🍦"),
-    ("Хот-дог", 320, "🌭"),
-    ("Порция жареной курицы", 450, "🍗"),
-    ("Пончик с глазурью", 280, "🍩"),
-    ("Бутерброд с колбасой и маслом", 300, "🥪"),
-    ("Эклер", 220, "🥖"),
+    (("большой бургер", "больших бургера", "больших бургеров"), 600, "🍔"),
+    (("кусок пиццы «Маргарита»", "куска пиццы «Маргарита»", "кусков пиццы «Маргарита»"), 280, "🍕"),
+    (("порция пасты карбонара", "порции пасты карбонара", "порций пасты карбонара"), 650, "🍝"),
+    (("шоколадный батончик Snickers", "шоколадных батончика Snickers", "шоколадных батончиков Snickers"), 280, "🍫"),
+    (("чашка кофе с молоком и сахаром", "чашки кофе с молоком и сахаром", "чашек кофе с молоком и сахаром"), 180, "☕"),
+    (("стакан колы", "стакана колы", "стаканов колы"), 110, "🥤"),
+    (("порция картошки фри", "порции картошки фри", "порций картошки фри"), 380, "🍟"),
+    (("кусок торта «Наполеон»", "куска торта «Наполеон»", "кусков торта «Наполеон»"), 400, "🍰"),
+    (("литр пива", "литра пива", "литров пива"), 440, "🍺"),
+    (("пачка чипсов", "пачки чипсов", "пачек чипсов"), 800, "🥔"),
+    (("порция мороженого", "порции мороженого", "порций мороженого"), 220, "🍦"),
+    (("хот-дог", "хот-дога", "хот-догов"), 320, "🌭"),
+    (("порция жареной курицы", "порции жареной курицы", "порций жареной курицы"), 450, "🍗"),
+    (("пончик с глазурью", "пончика с глазурью", "пончиков с глазурью"), 280, "🍩"),
+    (("бутерброд с колбасой и маслом", "бутерброда с колбасой и маслом", "бутербродов с колбасой и маслом"), 300, "🥪"),
+    (("эклер", "эклера", "эклеров"), 220, "🥖"),
 ]
 
 STRENGTH_PROGRAMS = {
@@ -583,7 +584,7 @@ def get_baselines(user):
         result.update({
             "easy": median_pace, "tempo": median_pace - 20, "interval": median_pace - 35,
             "long": median_pace + 15, "hill": median_pace - 30, "recovery": median_pace + 30,
-            "method": "медиана (малый разброс)",
+            "method": "медианная регрессия",
         })
         return result
 
@@ -593,7 +594,7 @@ def get_baselines(user):
         result.update({
             "easy": median_pace, "tempo": median_pace - 20, "interval": median_pace - 35,
             "long": median_pace + 15, "hill": median_pace - 30, "recovery": median_pace + 30,
-            "method": "медиана (регрессия ненадёжна)", "r2": r2,
+            "method": "медианная регрессия", "r2": r2,
         })
         return result
 
@@ -802,7 +803,8 @@ def build_week_plan(user):
             "details": details,
         })
 
-    return {"week": week_key(), "days": days, "focus": "Неделя с " + quality_type.lower() + " в среду"}
+        return {"week": week_key(), "days": days,
+            "focus": "Неделя с " + QUALITY_INSTRUMENTAL.get(quality_type, quality_type.lower()) + " в среду"}
 
 
 def commit_week_plan(user, plan):
@@ -1277,6 +1279,25 @@ def get_calorie_comparisons(calories):
         return comparisons
     return random.sample(comparisons, 2)
 
+def plural(n, one, few, many):
+    n = abs(int(n)) % 100
+    n1 = n % 10
+    if 10 < n < 20:
+        return many
+    if 1 < n1 < 5:
+        return few
+    if n1 == 1:
+        return one
+    return many
+
+
+def comparison_text(comparisons, with_emoji=True):
+    parts = []
+    for forms, count, emoji in comparisons:
+        word = plural(count, forms[0], forms[1], forms[2])
+        parts.append(str(count) + " " + word + (" " + emoji if with_emoji else ""))
+    return " или ".join(parts)
+
 
 def get_font(size):
     try:
@@ -1349,7 +1370,7 @@ def create_weekly_report_image(stats, comparisons, prev=None):
 
     if comparisons:
         y += 10
-        comp = " или ".join([str(c) + " " + n.lower() for n, c, e in comparisons])
+        comp = comparison_text(comparisons, with_emoji=False)
         draw.text((60, y), "Это как " + comp, fill=(251, 146, 60), font=font_small)
 
     img_path = os.path.join(tempfile.gettempdir(), "weekly_report_" + str(stats["week"]) + ".png")
@@ -1387,7 +1408,7 @@ def weekly_report_text(stats, comparisons, prev=None):
         report += "\n🎉 Это твоя первая неделя — добро пожаловать!\n"
 
     if comparisons:
-        comp = " или ".join([str(c) + " " + n.lower() + " " + e for n, c, e in comparisons])
+        comp = comparison_text(comparisons)
         report += "\n🔥 Это как " + comp + "\n"
     return report
 
