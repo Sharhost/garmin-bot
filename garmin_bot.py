@@ -55,7 +55,7 @@ WORKOUT_TYPES = {
     "Горки": {"emoji": "🏔", "pace_key": "hill", "hr_key": "hill"},
     "Ходьба": {"emoji": "🚶", "pace_key": None, "hr_key": "walk"},
     "Силовая": {"emoji": "💪", "pace_key": None, "hr_key": None},
-    "Кардио": {"emoji": "🚴", "pace_key": None, "hr_key": "cardio"},
+    "Кардио": {"emoji": "👋", "pace_key": None, "hr_key": "cardio"},
 }
 
 QUALITY_TYPES = ["Интервалы", "Темповый", "Горки"]
@@ -928,8 +928,6 @@ def get_garmin_credentials(user):
     creds = user.get("garmin_credentials")
     if creds and creds.get("email") and creds.get("password"):
         return creds["email"], creds["password"]
-    if GARMIN_EMAIL and GARMIN_PASSWORD:
-        return GARMIN_EMAIL, GARMIN_PASSWORD
     return None, None
 
 
