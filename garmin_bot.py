@@ -2106,6 +2106,9 @@ HELP = ("🤖 ВСЕ КОМАНДЫ\n\n"
         "🔄 /newweek — пересобрать неделю\n"
         "🌙 /tomorrow — что завтра\n"
         "💧 /water — количество воды\n\n"
+        "🏃 /last — последняя тренировка\n"
+        "📋 /history — список последних тренировок\n"
+        "🔍 /run <дата> — детали по дате (например, /run 25.10)\n\n"
         "🎯 /set_goal <текст> — задать цель\n"
         "🎯 /my_goal — моя цель\n\n"
         "📋 /set_structure <текст> — структура недели\n"
@@ -2222,7 +2225,10 @@ def handle_update(update):
         return
 
     # ===================== КОМАНДЫ =====================
-    if text.startswith("/set_goal"):
+    if text == "/reset":
+        start_onboarding(chat_id)
+
+    elif text.startswith("/set_goal"):
         goal = text[len("/set_goal"):].strip()
         if goal:
             user["profile"]["goal"] = goal
@@ -2380,8 +2386,81 @@ def handle_update(update):
         txt += "💾 Хранилище: " + ("GitHub Gist" if use_gist() else "локальный файл") + "\n"
         send_telegram(txt, chat_id)
 
-    elif text == "/reset":
-        start_onboarding(chat_id)
+    elif text == "/last":
+        runs = user.get("runs") or []
+        if not runs:
+            send_telegram("История пуста. Сделай /import_history или пройди тренировку.", chat_id)
+        else:
+            last = runs[-1]
+            txt = "🏃 ПОСЛЕДНЯЯ ТРЕНИРОВКА\n\n"
+            txt += "📅 Дата: " + str(last.get("date", ""))[:10] + "\n"
+            txt += "📏 Дистанция: " + str(last.get("dist", 0)) + " км\n"
+            txt += "⏱ Время: " + dur_text(last.get("dur", 0)) + "\n"
+            if last.get("pace_sec"):
+                txt += "⚡ Темп: " + sec_to_pace(last["pace_sec"]) + " /км\n"
+            txt += "❤️ Пульс: средний " + str(last.get("hr", "н/д"))
+            if last.get("hrmax"):
+                txt += " / макс " + str(last["hrmax"])
+            txt += "\n🔥 Калории: " + str(last.get("calories", 0)) + "\n"
+            txt += "🏋️ Тип: " + str(last.get("type", "")) + "\n\n"
+            send_telegram(txt, chat_id)
+            
+            goal = user.get("profile", {}).get("goal") or "не задана"
+            prompt = ("Цель: " + goal + "\nТренировка:\n" + txt + "\n\n"
+                      "Дай краткий разбор (2-3 предложения) и рекомендацию на следующую тренировку.")
+            send_telegram(ask_gigachat(prompt), chat_id)
+
+    elif text == "/history":
+        runs = user.get("runs") or []
+        if not runs:
+            send_telegram("История пуста. Сделай /import_history.", chat_id)
+        else:
+            txt = "📋 ПОСЛЕДНИЕ ТРЕНИРОВКИ\n\n"
+            recent = runs[-5:]
+            for i, r in enumerate(recent, 1):
+                date_str = str(r.get("date", ""))[5:10]
+                dist = r.get("dist", 0)
+                pace = sec_to_pace(r["pace_sec"]) if r.get("pace_sec") else "н/д"
+                txt += str(i) + ". " + date_str + " — " + str(dist) + " км (" + pace + " /км)\n"
+            txt += "\nНапиши /run <дата> (например, /run 25.10), чтобы узнать подробности."
+            send_telegram(txt, chat_id)
+
+    elif text.startswith("/run"):
+        date_arg = text[len("/run"):].strip()
+        if not date_arg:
+            send_telegram("Напиши дату: /run 25.10 или /run 2023-10-25", chat_id)
+        else:
+            runs = user.get("runs") or []
+            search_str = date_arg.replace('.', '-')
+            if '.' in date_arg and len(date_arg) == 5:
+                d, m = date_arg.split('.')
+                search_str = f"-{m}-{d}"
+            
+            found = None
+            for r in reversed(runs):
+                if search_str in str(r.get("date", "")):
+                    found = r
+                    break
+            
+            if found:
+                txt = "🏃 ТРЕНИРОВКА " + str(found.get("date", ""))[:10] + "\n\n"
+                txt += "📏 Дистанция: " + str(found.get("dist", 0)) + " км\n"
+                txt += "⏱ Время: " + dur_text(found.get("dur", 0)) + "\n"
+                if found.get("pace_sec"):
+                    txt += "⚡ Темп: " + sec_to_pace(found["pace_sec"]) + " /км\n"
+                txt += "❤️ Пульс: средний " + str(found.get("hr", "н/д"))
+                if found.get("hrmax"):
+                    txt += " / макс " + str(found["hrmax"])
+                txt += "\n🔥 Калории: " + str(found.get("calories", 0)) + "\n"
+                txt += "🏋️ Тип: " + str(found.get("type", "")) + "\n\n"
+                send_telegram(txt, chat_id)
+                
+                goal = user.get("profile", {}).get("goal") or "не задана"
+                prompt = ("Цель: " + goal + "\nТренировка:\n" + txt + "\n\n"
+                          "Дай краткий разбор (2-3 предложения) и рекомендацию.")
+                send_telegram(ask_gigachat(prompt), chat_id)
+            else:
+                send_telegram("Не нашёл тренировку на эту дату. Посмотри доступные через /history.", chat_id)
 
     elif text in ("/help", "/start"):
         send_telegram(HELP, chat_id)
