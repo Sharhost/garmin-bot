@@ -521,43 +521,16 @@ def linear_regression(xs, ys):
 
 
 def build_hr_zones(hr_max, hr_rest, easy_center):
-    zones = {}
-    if easy_center:
-        zones.update({
-            "recovery": (easy_center - 12, easy_center - 4),
-            "easy": (easy_center - 4, easy_center + 6),
-            "long": (easy_center - 4, easy_center + 4),
-            "cardio": (easy_center - 8, easy_center + 2),
-            "walk": (easy_center - 22, easy_center - 10),
-        })
-        if hr_max:
-            zones["tempo"] = (int(hr_max * 0.82), int(hr_max * 0.88))
-            zones["hill"] = (int(hr_max * 0.88), int(hr_max * 0.94))
-            zones["interval"] = (int(hr_max * 0.90), int(hr_max * 0.95))
-        else:
-            zones["tempo"] = (easy_center + 12, easy_center + 20)
-            zones["hill"] = (easy_center + 16, easy_center + 26)
-            zones["interval"] = (easy_center + 20, easy_center + 28)
-    elif hr_max and hr_rest and hr_max > hr_rest:
-        def k(f):
-            return int(round((hr_rest + f * (hr_max - hr_rest)) / 5.0) * 5)
-        zones = {
-            "recovery": (k(0.55), k(0.62)),
-            "easy": (k(0.62), k(0.72)),
-            "long": (k(0.62), k(0.70)),
-            "tempo": (k(0.82), k(0.88)),
-            "interval": (k(0.90), k(0.95)),
-            "hill": (k(0.88), k(0.94)),
-            "cardio": (k(0.58), k(0.68)),
-            "walk": (k(0.50), k(0.60)),
-        }
-    if hr_max and "easy" in zones:
-        cap = int(hr_max * 0.78)
-        if zones["easy"][1] > cap:
-            zones["easy"] = (zones["easy"][0], cap)
-        if zones["long"][1] > cap:
-            zones["long"] = (zones["long"][0], cap)
-    return zones
+    return {
+        "recovery": (128, 136),
+        "easy": (135, 142),
+        "long": (135, 145),
+        "cardio": (125, 140),
+        "walk": (90, 120),
+        "tempo": (150, 165),
+        "hill": (166, 180),
+        "interval": (165, 180),
+    }
 
 
 def get_baselines(user):
@@ -799,8 +772,8 @@ def build_week_plan(user):
         if wtype in ["Интервалы", "Темповый", "Горки"]:
             details = generate_warmup(b) + "\n"
             if wtype == "Интервалы":
-                reps = random.choice([6, 8, 10])
-                details += "📌 Основная работа: " + str(reps) + "×400 м быстро, отдых 2 мин трусцой\n"
+                reps = random.choice([5, 6, 8])
+                details += "📌 Основная работа: " + str(reps) + "×500 м быстро, отдых 2 мин трусцой\n"
             elif wtype == "Темповый":
                 details += "📌 Основная работа: 20-25 мин в темповом темпе " + pace_str + " /км\n"
             elif wtype == "Горки":
